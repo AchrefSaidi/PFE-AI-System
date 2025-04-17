@@ -1,0 +1,51 @@
+name: Database migration
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+env:
+  AWS_REGION: eu-central-1
+  STAGE: dev
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  ApplyMigrations:
+    runs-on: self-hosted
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install pg-migrate
+        run: npm install -g node-pg-migrate pg
+        
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v1
+        with:
+          role-to-assume: arn:aws:iam::195275667204:role/GitHubAction-AssumeRoleWithAction
+          role-session-name: GitHub_to_AWS_via_FederatedOIDC
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Fetch Database Credentials
+        id: fetch-secrets
+        uses: aws-actions/aws-secretsmanager-get-secrets@v2
+        with:
+          secret-ids: |
+            dbi-agents-db-credentials-${{ env.STAGE }}
+          parse-json-secrets: true
+          name-transformation: uppercase
+
+      - name: Run Database Migrations
+        working-directory: ./migrations
+        run: |
+          export DATABASE_URL="postgres://${DBI_AGENTS_DB_CREDENTIALS_DEV_USERNAME}:${DBI_AGENTS_DB_CREDENTIALS_DEV_PASSWORD}@${DBI_AGENTS_DB_CREDENTIALS_DEV_DATABASE_ENDPOINT}:5432/${DBI_AGENTS_DB_CREDENTIALS_DEV_DATABASE_NAME}"
+          node-pg-migrate up --migrations-dir=./ --check-order --database-url="$DATABASE_URL"

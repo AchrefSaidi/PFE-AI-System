@@ -1,0 +1,82 @@
+name: Push Image to ECR
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+env:
+  AWS_REGION: eu-central-1
+  ECR_REPOSITORY: dbi-agents-app
+  STAGE: dev
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  PushDockerImage:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v4
+        with:
+          go-version: "1.21"
+
+      - name: Install dirhash
+        run: go install github.com/Think-iT-Labs/dirhash@latest
+
+      - name: Compute Directory Hash
+        id: dirhash
+        run: |
+          EXCLUDED_PATHS=$(cat .dirhashignore | tr -s '\n' ',' | sed 's/,$//') 
+          echo "hash=$(dirhash sha256 ./src --ignore=$EXCLUDED_PATHS)" >> "$GITHUB_OUTPUT"
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v1
+        with:
+          role-to-assume: arn:aws:iam::195275667204:role/GitHubAction-AssumeRoleWithAction
+          role-session-name: GitHub_to_AWS_via_FederatedOIDC
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Extract Metadata for Docker Image
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}
+          tags: |
+            type=raw,value=${{ env.STAGE }}-DBI-AGENTS-${{ steps.dirhash.outputs.hash }}
+
+      - name: Build and Push Image
+        id: push_frontend
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: Dockerfile
+          push: true
+          tags: "${{ steps.meta.outputs.tags }}"
+      - name: HashiCorp - Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: latest
+
+      - name: Terraform Plan for Stack
+        working-directory: infrastructure/stack
+        run: |
+          terraform init -upgrade
+          terraform workspace select -or-create ${{ env.STAGE }}
+          terraform plan -out=tfplan
+
+      - name: Terraform Apply for Stack
+        working-directory: infrastructure/stack
+        run: terraform apply -auto-approve tfplan

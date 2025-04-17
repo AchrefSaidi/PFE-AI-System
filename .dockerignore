@@ -1,0 +1,17 @@
+node_modules
+.pnpm-store
+.next
+dist
+test-results
+infrastructure/
+
+# Git files
+.git
+.github
+.gitignore
+
+# Config files
+*.log
+*.tsbuildinfo
+.env*
+.envrc
