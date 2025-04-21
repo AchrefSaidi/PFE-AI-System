@@ -2,7 +2,7 @@ name: Database migration
 on:
   push:
     branches:
-      - main
+      - data-api-workflow
   workflow_dispatch:
 
 env:
@@ -15,19 +15,11 @@ permissions:
 
 jobs:
   ApplyMigrations:
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "20"
-
-      - name: Install pg-migrate
-        run: npm install -g node-pg-migrate pg
-        
       - name: Configure AWS Credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
@@ -44,8 +36,11 @@ jobs:
           parse-json-secrets: true
           name-transformation: uppercase
 
-      - name: Run Database Migrations
-        working-directory: ./migrations
+      - name: Run Database Migrations via Data API
         run: |
-          export DATABASE_URL="postgres://${DBI_AGENTS_DB_CREDENTIALS_DEV_USERNAME}:${DBI_AGENTS_DB_CREDENTIALS_DEV_PASSWORD}@${DBI_AGENTS_DB_CREDENTIALS_DEV_DATABASE_ENDPOINT}:5432/${DBI_AGENTS_DB_CREDENTIALS_DEV_DATABASE_NAME}"
-          node-pg-migrate up --migrations-dir=./ --check-order --database-url="$DATABASE_URL"
+          chmod +x ./scripts/migrate.sh
+          ./scripts/migrate.sh \
+            "${{ steps.fetch-secrets.outputs.DBI_AGENTS_DB_CREDENTIALS_DEV_CLUSTER_ARN }}" \
+            "${{ steps.fetch-secrets.outputs.DBI_AGENTS_DB_CREDENTIALS_DEV_SECRET_ARN }}" \
+            "${{ steps.fetch-secrets.outputs.DBI_AGENTS_DB_CREDENTIALS_DEV_DATABASE_NAME }}"
+        
