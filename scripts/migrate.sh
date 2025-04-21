@@ -1,18 +1,14 @@
 #!/bin/bash
 set -euo pipefail
 
-echo "🚀 Starting database migrations..."
-
-# Input parameters
+echo "Starting database migrations..."
 DB_CLUSTER_ARN="$1"
 SECRET_ARN="$2"
 DATABASE_NAME="$3"
 
-# Move into migrations directory
 cd ./migrations
 
-# Create migrations tracking table if needed
-echo "🛠️ Ensuring 'applied_migrations' table exists..."
+echo "Ensuring 'applied_migrations' table exists..."
 aws rds-data execute-statement \
   --resource-arn "$DB_CLUSTER_ARN" \
   --secret-arn "$SECRET_ARN" \
@@ -36,7 +32,7 @@ for migration_file in $(ls -v *.sql); do
     --output text)
 
   if [ "$APPLIED" = "0" ]; then
-    echo "📦 Applying migration: $migration_file"
+    echo "Applying migration: $migration_file"
 
     # Start a new transaction
     TX_ID=$(aws rds-data begin-transaction \
@@ -46,12 +42,10 @@ for migration_file in $(ls -v *.sql); do
       --query 'transactionId' \
       --output text)
 
-    echo "🔗 Transaction started: $TX_ID"
-
-    # Read entire SQL file content
+    echo "Transaction started: $TX_ID"
     SQL_CONTENT=$(<"$migration_file")
 
-    # Execute the entire file content inside transaction
+    # Execute file inside transaction
     aws rds-data execute-statement \
       --resource-arn "$DB_CLUSTER_ARN" \
       --secret-arn "$SECRET_ARN" \
@@ -60,7 +54,7 @@ for migration_file in $(ls -v *.sql); do
       --sql "$SQL_CONTENT"
 
     # Insert migration record inside transaction
-    echo "📝 Recording applied migration: $migration_file"
+    echo "Recording applied migration: $migration_file"
     aws rds-data execute-statement \
       --resource-arn "$DB_CLUSTER_ARN" \
       --secret-arn "$SECRET_ARN" \
@@ -81,4 +75,4 @@ for migration_file in $(ls -v *.sql); do
   fi
 done
 
-echo "🎉 All migrations completed successfully."
+echo "All migrations completed successfully."
