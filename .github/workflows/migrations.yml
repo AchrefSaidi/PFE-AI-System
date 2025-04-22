@@ -27,26 +27,25 @@ jobs:
           role-session-name: GitHub_to_AWS_via_FederatedOIDC
           aws-region: ${{ env.AWS_REGION }}
 
-      - name: Fetch Database Credentials
-        id: fetch-secrets
-        uses: aws-actions/aws-secretsmanager-get-secrets@v2
-        with:
-          secret-ids: |
-            dbi-agents-db-credentials-${{ env.STAGE }}
-          parse-json-secrets: true
-          name-transformation: uppercase
-
-      - name: Debug Fetched Outputs
+      - name: Fetch Raw Secret Values
+        id: fetch-raw
         run: |
-          echo "CLUSTER ARN: ${{ steps.fetch-secrets.outputs.DBI_AGENTS_DB_CREDENTIALS_DEV_CLUSTER_ARN }}"
-          echo "SECRET ARN : ${{ steps.fetch-secrets.outputs.DBI_AGENTS_DB_CREDENTIALS_DEV_SECRET_ARN }}"
-          echo "DB NAME    : ${{ steps.fetch-secrets.outputs.DBI_AGENTS_DB_CREDENTIALS_DEV_DATABASE_NAME }}"
+          SECRET_JSON=$(aws secretsmanager get-secret-value --secret-id dbi-agents-db-credentials-${{ env.STAGE }} --query SecretString --output text)
+          echo "SECRET_JSON=$SECRET_JSON" >> "$GITHUB_ENV"
+          echo "CLUSTER_ARN=$(echo $SECRET_JSON | jq -r .cluster_arn)" >> "$GITHUB_ENV"
+          echo "SECRET_ARN=$(echo $SECRET_JSON | jq -r .secret_arn)" >> "$GITHUB_ENV"
+          echo "DATABASE_NAME=$(echo $SECRET_JSON | jq -r .database_name)" >> "$GITHUB_ENV"
+        
+      - name: Debug Parsed Values
+        run: |
+          echo "CLUSTER ARN: $CLUSTER_ARN"
+          echo "SECRET ARN : $SECRET_ARN"
+          echo "DB NAME    : $DATABASE_NAME"
         
       - name: Run Database Migrations via Data API
         run: |
           chmod +x ./scripts/migrate.sh
           ./scripts/migrate.sh \
-            "${{ steps.fetch-secrets.outputs.DBI_AGENTS_DB_CREDENTIALS_DEV_CLUSTER_ARN }}" \
-            "${{ steps.fetch-secrets.outputs.DBI_AGENTS_DB_CREDENTIALS_DEV_SECRET_ARN }}" \
-            "${{ steps.fetch-secrets.outputs.DBI_AGENTS_DB_CREDENTIALS_DEV_DATABASE_NAME }}"
-        
+            "$CLUSTER_ARN" \
+            "$SECRET_ARN" \
+            "$DATABASE_NAME"
