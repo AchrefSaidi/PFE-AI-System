@@ -2,7 +2,7 @@ name: Database migration
 on:
   push:
     branches:
-      - data-api-workflow
+      - feat/data-api-workflow
   workflow_dispatch:
 
 env:
