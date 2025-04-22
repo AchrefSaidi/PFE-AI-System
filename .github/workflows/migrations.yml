@@ -36,6 +36,12 @@ jobs:
           parse-json-secrets: true
           name-transformation: uppercase
 
+      - name: Debug Fetched Outputs
+        run: |
+          echo "CLUSTER ARN: ${{ steps.fetch-secrets.outputs.DBI_AGENTS_DB_CREDENTIALS_DEV_CLUSTER_ARN }}"
+          echo "SECRET ARN : ${{ steps.fetch-secrets.outputs.DBI_AGENTS_DB_CREDENTIALS_DEV_SECRET_ARN }}"
+          echo "DB NAME    : ${{ steps.fetch-secrets.outputs.DBI_AGENTS_DB_CREDENTIALS_DEV_DATABASE_NAME }}"
+        
       - name: Run Database Migrations via Data API
         run: |
           chmod +x ./scripts/migrate.sh
