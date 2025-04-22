@@ -36,12 +36,6 @@ jobs:
           echo "SECRET_ARN=$(echo $SECRET_JSON | jq -r .secret_arn)" >> "$GITHUB_ENV"
           echo "DATABASE_NAME=$(echo $SECRET_JSON | jq -r .database_name)" >> "$GITHUB_ENV"
         
-      - name: Debug Parsed Values
-        run: |
-          echo "CLUSTER ARN: $CLUSTER_ARN"
-          echo "SECRET ARN : $SECRET_ARN"
-          echo "DB NAME    : $DATABASE_NAME"
-        
       - name: Run Database Migrations via Data API
         run: |
           chmod +x ./scripts/migrate.sh
