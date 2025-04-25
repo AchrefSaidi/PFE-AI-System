@@ -1,5 +1,4 @@
 import { execSync } from "child_process";
-import { Client } from "pg";
 
 export default async function globalSetup() {
   console.log("🛠️ Starting MinIO using Docker Compose...");
@@ -13,14 +12,9 @@ export default async function globalSetup() {
 
   console.log("🛠️ Waiting for PostgreSQL to be ready...");
   let retries = 10;
-  const client = new Client({
-    connectionString: process.env.DATABASE_URL,
-  });
-
   while (retries > 0) {
     try {
-      await client.connect();
-      await client.query("SELECT 1");
+      execSync("pg_isready -h localhost -U dbiadmin", { stdio: "inherit" });
       console.log("✅ PostgreSQL is ready.");
       break;
     } catch (error) {
@@ -33,9 +27,6 @@ export default async function globalSetup() {
       await new Promise((resolve) => setTimeout(resolve, 5000));
     }
   }
-
-  await client.end();
-
   const databaseUrl = process.env.DATABASE_URL;
   if (!databaseUrl) {
     console.error("❌ DATABASE_URL is not set.");
