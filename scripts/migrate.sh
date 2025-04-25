@@ -18,9 +18,8 @@ aws rds-data execute-statement \
           applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );"
 
-# Loop through sorted migration files
 for migration_file in $(ls -v *.sql); do
-  echo "🔎 Checking migration: $migration_file"
+  echo "Checking migration: $migration_file"
 
   # Check if the migration was already applied
   APPLIED=$(aws rds-data execute-statement \
