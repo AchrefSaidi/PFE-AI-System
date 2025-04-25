@@ -224,7 +224,10 @@ export default function FileUpload() {
 
       <ul className="mt-4 space-y-2 text-sm">
         {messages.map((m, i) => (
-          <li key={i} className={m.includes("❌") ? "text-red-400" : "text-green-400"}>
+          <li
+            key={i}
+            className={m.includes("❌") ? "text-red-400" : "text-green-400"}
+          >
             {m}
           </li>
         ))}

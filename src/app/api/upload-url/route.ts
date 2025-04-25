@@ -39,7 +39,7 @@ export async function GET(req: Request) {
       return NextResponse.json({ error: "No files provided" }, { status: 400 });
     }
 
-    const metadata: Record<string,string> = {};
+    const metadata: Record<string, string> = {};
     for (const key of [
       "agent_type",
       "region",
@@ -69,7 +69,7 @@ export async function GET(req: Request) {
           Key: fileKey,
           ContentType: fileType,
           ACL: ObjectCannedACL.private,
-          Metadata: metadata,  
+          Metadata: metadata,
         });
 
         const metaCmd = new PutObjectCommand({
