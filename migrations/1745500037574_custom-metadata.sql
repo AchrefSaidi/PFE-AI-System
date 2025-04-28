@@ -7,9 +7,3 @@ ADD COLUMN document_type TEXT GENERATED ALWAYS AS (custom_metadata->>'document_t
 ADD COLUMN topic TEXT GENERATED ALWAYS AS (custom_metadata->>'topic') STORED,
 ADD COLUMN certification TEXT GENERATED ALWAYS AS (custom_metadata->>'certification') STORED,
 ADD COLUMN lang TEXT GENERATED ALWAYS AS (custom_metadata->>'language') STORED;
-
-CREATE INDEX IF NOT EXISTS idx_knowledge_base_custom_metadata_gin
-ON public.knowledge_base_embeddings
-USING gin (custom_metadata);
-
-
