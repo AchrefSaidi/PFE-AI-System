@@ -15,19 +15,11 @@ permissions:
 
 jobs:
   ApplyMigrations:
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "20"
-
-      - name: Install pg-migrate
-        run: npm install -g node-pg-migrate pg
-        
       - name: Configure AWS Credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
@@ -35,17 +27,19 @@ jobs:
           role-session-name: GitHub_to_AWS_via_FederatedOIDC
           aws-region: ${{ env.AWS_REGION }}
 
-      - name: Fetch Database Credentials
-        id: fetch-secrets
-        uses: aws-actions/aws-secretsmanager-get-secrets@v2
-        with:
-          secret-ids: |
-            dbi-agents-db-credentials-${{ env.STAGE }}
-          parse-json-secrets: true
-          name-transformation: uppercase
-
-      - name: Run Database Migrations
-        working-directory: ./migrations
+      - name: Fetch Raw Secret Values
+        id: fetch-raw
         run: |
-          export DATABASE_URL="postgres://${DBI_AGENTS_DB_CREDENTIALS_DEV_USERNAME}:${DBI_AGENTS_DB_CREDENTIALS_DEV_PASSWORD}@${DBI_AGENTS_DB_CREDENTIALS_DEV_DATABASE_ENDPOINT}:5432/${DBI_AGENTS_DB_CREDENTIALS_DEV_DATABASE_NAME}"
-          node-pg-migrate up --migrations-dir=./ --check-order --database-url="$DATABASE_URL"
+          SECRET_JSON=$(aws secretsmanager get-secret-value --secret-id dbi-agents-db-credentials-${{ env.STAGE }} --query SecretString --output text)
+          echo "SECRET_JSON=$SECRET_JSON" >> "$GITHUB_ENV"
+          echo "CLUSTER_ARN=$(echo $SECRET_JSON | jq -r .cluster_arn)" >> "$GITHUB_ENV"
+          echo "SECRET_ARN=$(echo $SECRET_JSON | jq -r .secret_arn)" >> "$GITHUB_ENV"
+          echo "DATABASE_NAME=$(echo $SECRET_JSON | jq -r .database_name)" >> "$GITHUB_ENV"
+        
+      - name: Run Database Migrations via Data API
+        run: |
+          chmod +x ./scripts/migrate.sh
+          ./scripts/migrate.sh \
+            "$CLUSTER_ARN" \
+            "$SECRET_ARN" \
+            "$DATABASE_NAME"

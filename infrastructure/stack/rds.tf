@@ -76,6 +76,8 @@ resource "null_resource" "update_db_credentials_secret" {
   triggers = {
     cluster_endpoint = aws_rds_cluster.dbi_agents_db.endpoint
     cluster_name     = aws_rds_cluster.dbi_agents_db.database_name
+    cluster_arn      = aws_rds_cluster.dbi_agents_db.arn
+    secret_arn       = aws_secretsmanager_secret.db_credentials.arn
   }
 
   provisioner "local-exec" {
@@ -87,9 +89,13 @@ resource "null_resource" "update_db_credentials_secret" {
           password           = random_password.db_credentials.result
           database_endpoint  = aws_rds_cluster.dbi_agents_db.endpoint
           database_name      = aws_rds_cluster.dbi_agents_db.database_name
+          cluster_arn        = aws_rds_cluster.dbi_agents_db.arn,
+          secret_arn         = aws_secretsmanager_secret.db_credentials.arn
         })}'
     EOF
   }
 
-  depends_on = [aws_rds_cluster.dbi_agents_db]
+  depends_on = [aws_rds_cluster.dbi_agents_db,
+  aws_secretsmanager_secret_version.db_credentials
+  ]
 }
