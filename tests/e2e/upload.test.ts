@@ -6,63 +6,89 @@ const API_BASE_URL = "http://localhost:3000";
 const TEST_FILES_DIR = "./tests/assets";
 const TEST_FILES = ["testfile1.pdf", "testfile2.pdf"];
 
-TEST_FILES.forEach((file) => {
-  if (!fs.existsSync(path.join(TEST_FILES_DIR, file))) {
-    throw new Error(`Test file not found: ${file}`);
-  }
-});
+const META = {
+  agent_type: "acra",
+  region: "east_africa",
+  crop_type: "coffee",
+  document_type: "survey",
+  topic: "yield, soil",
+  certification: "rainforest, organic",
+  language: "en",
+};
 
-test.describe("Multiple File Upload API", () => {
-  let uploadedFileNames: string[] = [];
+function buildQueryParams() {
+  const fileParams = TEST_FILES.map(
+    (f) => `files=${encodeURIComponent(f)}:application/pdf`
+  ).join("&");
 
-  test("Generate Signed URLs and Upload Multiple Files", async ({
-    request,
-  }) => {
-    const queryParams = TEST_FILES.map(
-      (file) => `files=${encodeURIComponent(file)}:application/pdf`
-    ).join("&");
-    const signedUrlResponse = await request.get(
-      `${API_BASE_URL}/api/upload-url?${queryParams}`
-    );
+  const metaParams = Object.entries(META)
+    .map(([key, value]) => `${key}=${encodeURIComponent(value)}`)
+    .join("&");
 
-    expect(signedUrlResponse.status()).toBe(200);
+  return `${fileParams}&${metaParams}`;
+}
 
-    const { signedUrls } = await signedUrlResponse.json();
-    expect(signedUrls).toBeTruthy();
+test.describe("Multi file Upload with Metadata Categorization", () => {
+  let uploadedKeys: string[] = [];
+
+  test("Request signed URLs and upload PDFs + metadata JSON", async ({ request }) => {
+    const url = `${API_BASE_URL}/api/upload-url?${buildQueryParams()}`;
+    const res = await request.get(url);
+    expect(res.status()).toBe(200);
+
+    const { signedUrls } = await res.json();
     expect(signedUrls.length).toBe(TEST_FILES.length);
 
-    for (const { fileName, signedUrl } of signedUrls) {
-      const match = signedUrl.match(/uploads\/(\d+-.*\.pdf)/);
-      expect(match).not.toBeNull();
+    for (const { fileName, fileKey, signedUrl, metadataUrl } of signedUrls) {
+      const filePath = path.join(TEST_FILES_DIR, fileName);
+      const fileBuffer = fs.readFileSync(filePath);
 
-      const extractedFileName = match ? match[1] : "";
-      uploadedFileNames.push(extractedFileName);
-      console.log("Extracted Filename:", extractedFileName);
-
-      const fileBuffer = fs.readFileSync(path.join(TEST_FILES_DIR, fileName));
-      const uploadResponse = await request.put(signedUrl, {
+      const uploadRes = await request.put(signedUrl, {
         headers: { "Content-Type": "application/pdf" },
         data: fileBuffer,
       });
+      expect(uploadRes.status()).toBe(200);
 
-      expect(uploadResponse.status()).toBe(200);
+      const metadataBody = JSON.stringify({
+        ...META,
+        originalFileName: fileName,
+        uploadedAt: new Date().toISOString(),
+      });
+
+      const metaRes = await request.put(metadataUrl, {
+        headers: { "Content-Type": "application/json" },
+        data: metadataBody,
+      });
+      expect(metaRes.status()).toBe(200);
+
+      uploadedKeys.push(fileKey);
     }
   });
 
-  test("Verify Files in MinIO", async ({ request }) => {
-    if (uploadedFileNames.length === 0) {
-      test.skip(
-        true,
-        "No uploaded filenames available, skipping verification."
-      );
+  test("Verify uploaded files in MinIO", async ({ request }) => {
+    if (!uploadedKeys.length) {
+      test.skip(true, "No uploaded keys found");
     }
 
-    for (const fileName of uploadedFileNames) {
-      const minioURL = `http://localhost:9001/dbiagents-docs/uploads/${fileName}`;
-      console.log("Verifying file at:", minioURL);
+    for (const fileKey of uploadedKeys) {
+      const minioURL = `http://localhost:9001/dbiagents-docs/${fileKey}`;
+      console.log("Checking:", minioURL);
+      const res = await request.get(minioURL);
+      expect(res.status()).toBe(200);
+    }
+  });
 
-      const response = await request.get(minioURL);
-      expect(response.status()).toBe(200);
+  test("Verify metadata files in MinIO", async ({ request }) => {
+    if (!uploadedKeys.length) {
+      test.skip(true, "No uploaded keys found");
+    }
+
+    for (const fileKey of uploadedKeys) {
+      const metadataKey = `${fileKey}.metadata.json`;
+      const minioURL = `http://localhost:9001/dbiagents-docs/${metadataKey}`;
+      console.log("Checking metadata:", minioURL);
+      const res = await request.get(minioURL);
+      expect(res.status()).toBe(200);
     }
   });
 });

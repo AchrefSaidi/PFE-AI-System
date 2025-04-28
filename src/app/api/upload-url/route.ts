@@ -18,30 +18,39 @@ const s3 = new S3Client({
   },
 });
 
-const ensureBucketExists = async (bucketName: string) => {
+async function ensureBucketExists(bucketName: string) {
   try {
     await s3.send(new HeadBucketCommand({ Bucket: bucketName }));
-  } catch (error: any) {
-    if (error.name === "NotFound") {
-      console.log(`Bucket "${bucketName}" not found. Creating...`);
+  } catch (err: any) {
+    if (err.name === "NotFound") {
       await s3.send(new CreateBucketCommand({ Bucket: bucketName }));
-      console.log(`Bucket "${bucketName}" created.`);
     } else {
-      console.error("Error checking/creating bucket:", error);
-      throw error;
+      throw err;
     }
   }
-};
+}
 
 export async function GET(req: Request) {
   try {
     const { searchParams } = new URL(req.url);
     const bucketName = process.env.AWS_S3_BUCKET!;
-
     const files = searchParams.getAll("files");
-
     if (!files.length) {
       return NextResponse.json({ error: "No files provided" }, { status: 400 });
+    }
+
+    const metadata: Record<string, string> = {};
+    for (const key of [
+      "agent_type",
+      "region",
+      "crop_type",
+      "document_type",
+      "topic",
+      "certification",
+      "language",
+    ]) {
+      const v = searchParams.get(key);
+      if (v) metadata[key] = v;
     }
 
     await ensureBucketExists(bucketName);
@@ -49,22 +58,38 @@ export async function GET(req: Request) {
     const signedUrls = await Promise.all(
       files.map(async (file) => {
         const [fileName, fileType] = file.split(":");
-        if (!fileName || !fileType) {
-          return null;
-        }
+        if (!fileName || !fileType) return null;
 
-        const key = `uploads/${Date.now()}-${fileName}`;
-        const params = {
+        const basePath = `knowledge-base/${metadata.agent_type}/${metadata.region}/${metadata.crop_type}`;
+        const fileKey = `${basePath}/${fileName}`;
+        const metadataKey = `${fileKey}.metadata.json`;
+
+        const fileCmd = new PutObjectCommand({
           Bucket: bucketName,
-          Key: key,
+          Key: fileKey,
           ContentType: fileType,
           ACL: ObjectCannedACL.private,
+          Metadata: metadata,
+        });
+
+        const metaCmd = new PutObjectCommand({
+          Bucket: bucketName,
+          Key: metadataKey,
+          ContentType: "application/json",
+          ACL: ObjectCannedACL.private,
+        });
+
+        const [signedUrl, metadataUrl] = await Promise.all([
+          getSignedUrl(s3, fileCmd, { expiresIn: 600 }),
+          getSignedUrl(s3, metaCmd, { expiresIn: 600 }),
+        ]);
+
+        return {
+          fileName,
+          fileKey,
+          signedUrl,
+          metadataUrl,
         };
-
-        const command = new PutObjectCommand(params);
-        const signedUrl = await getSignedUrl(s3, command, { expiresIn: 600 });
-
-        return { fileName, signedUrl };
       })
     );
 
