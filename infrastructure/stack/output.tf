@@ -1,8 +1,3 @@
-output "bastion_instance_id" {
-  description = "The ID of the bastion host instance"
-  value       = aws_instance.dbi_agents_bastion.id
-}
-
 output "database_url" {
   description = "The URL of the database"
   value       = aws_rds_cluster.dbi_agents_db.endpoint
