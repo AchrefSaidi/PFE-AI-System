@@ -47,7 +47,7 @@ resource "aws_bedrockagent_data_source" "dbi_agents_data" {
 resource "aws_lambda_function" "dbi_agents_data_sync" {
   function_name = "dbi-agents-data-sync-${terraform.workspace}"
   filename    = data.archive_file.lambda_zip.output_path
-  handler     = "data-sync.lambda_handler"
+  handler     = "data_sync.lambda_handler"
   runtime     = "python3.10"
   timeout     = 300
   memory_size = 128
@@ -68,8 +68,8 @@ resource "aws_lambda_function" "dbi_agents_data_sync" {
 
 data "archive_file" "lambda_zip" {
   type        = "zip"
-  source_file = "${path.module}/../../lambda/data-sync.py"
-  output_path = "${path.module}/../../lambda/data-sync.zip"
+  source_file = "${path.module}/../../lambda/data_sync.py"
+  output_path = "${path.module}/../../lambda/data_sync.zip"
 }
 
 resource "aws_s3_bucket_notification" "dbi_agents_data_notification" {

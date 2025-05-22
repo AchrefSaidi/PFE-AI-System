@@ -89,9 +89,11 @@ export default function FileUpload() {
 
           const metaBody = JSON.stringify(
             {
-              ...meta,
-              originalFileName: fileName,
-              uploadedAt: new Date().toISOString(),
+              metadataAttributes: {
+                ...meta,
+                originalFileName: fileName,
+                uploadedAt: new Date().toISOString(),
+              },
             },
             null,
             2

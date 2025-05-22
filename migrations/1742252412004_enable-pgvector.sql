@@ -7,7 +7,7 @@ CREATE TABLE IF NOT EXISTS public.knowledge_base_embeddings (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     embedding vector(1024),
     chunk TEXT,
-    metadata JSON
+    metadata JSONB
 );
 
 CREATE INDEX IF NOT EXISTS idx_knowledge_base_chunk_gin

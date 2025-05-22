@@ -104,6 +104,7 @@ resource "aws_iam_policy" "dbi_agents_lambda" {
         Effect = "Allow",
         Action = [
           "s3:GetObject",
+          "s3:HeadObject",
           "s3:ListBucket"
         ],
         Resource = [

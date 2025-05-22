@@ -17,6 +17,21 @@ def json_serial(obj):
         return obj.isoformat()
     raise TypeError(f"Type {type(obj)} not serializable")
 
+def get_metadata_file(bucket, document_key):
+    """Get the metadata file for a document"""
+    base_name = os.path.splitext(document_key)[0]
+    metadata_key = f"{base_name}.metadata.json"
+    
+    try:
+        response = s3.get_object(Bucket=bucket, Key=metadata_key)
+        metadata_content = response['Body'].read().decode('utf-8')
+        metadata_json = json.loads(metadata_content)
+        return metadata_json.get("metadataAttributes", {})
+    except Exception as e:
+        logger.warning(f"No metadata file found for {document_key}: {str(e)}")
+        return {}
+
+
 def lambda_handler(event, context):
     logger.info("=== SYNC LAMBDA EXECUTION STARTED ===")
     logger.info(f"Received event: {json.dumps(event, default=json_serial)}")
@@ -34,17 +49,25 @@ def lambda_handler(event, context):
             bucket = record['s3']['bucket']['name']
             key = urllib.parse.unquote_plus(record['s3']['object']['key'])
             
+            if key.endswith('.metadata.json'):
+                logger.info(f"Skipping metadata file: {key}")
+                continue
+                
             logger.info(f"Processing file: s3://{bucket}/{key}")
-            
+            document_metadata = get_metadata_file(bucket, key)
+
             # Start the data ingestion process
             try:
-                response = bedrock_agent.start_ingestion_job(
-                    knowledgeBaseId=knowledge_base_id,
-                    dataSourceId=data_source_id,
-                    description=f"Ingestion triggered by Lambda for file: {key}"
-                )
+                ingestion_params = {
+                    'knowledgeBaseId': knowledge_base_id,
+                    'dataSourceId': data_source_id,
+                    'description': f"Ingestion triggered by Lambda for file: {key}"
+                }
+                if document_metadata:
+                    ingestion_params['documentMetadata'] = document_metadata
                     
-                   
+                response = bedrock_agent.start_ingestion_job(**ingestion_params)
+
                 logger.info(f"API Response: {json.dumps(response, default=json_serial)}")
                     
                 if 'ingestionJob' in response and 'ingestionJobId' in response['ingestionJob']:
