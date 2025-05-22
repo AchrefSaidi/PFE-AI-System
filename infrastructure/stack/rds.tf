@@ -25,7 +25,7 @@ resource "aws_secretsmanager_secret_version" "db_credentials" {
 resource "aws_rds_cluster" "dbi_agents_db" {
   cluster_identifier     = "dbi-agents-db-${terraform.workspace}"
   engine                 = "aurora-postgresql"
-  engine_version         = "15.7"
+  engine_version         = "15.10"
   database_name          = "dbi_agents_default_db"
   master_username        = jsondecode(aws_secretsmanager_secret_version.db_credentials.secret_string).username
   master_password        = jsondecode(aws_secretsmanager_secret_version.db_credentials.secret_string).password
@@ -49,7 +49,7 @@ resource "aws_rds_cluster_instance" "dbi_agents_db_instance" {
   identifier         = "dbi-agents-db-instance-${terraform.workspace}"
   cluster_identifier = aws_rds_cluster.dbi_agents_db.id
   engine             = "aurora-postgresql"
-  engine_version     = "15.7"
+  engine_version     = "15.10"
   instance_class     = "db.serverless"
 }
 
