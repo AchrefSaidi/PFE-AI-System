@@ -13,7 +13,7 @@ s3 = boto3.client('s3')
 
 def json_serial(obj):
     """JSON serializer for objects not serializable by default json encoder"""
-    if isinstance(obj, (datetime)):
+    if isinstance(obj, datetime):
         return obj.isoformat()
     raise TypeError(f"Type {type(obj)} not serializable")
 
@@ -37,9 +37,13 @@ def lambda_handler(event, context):
     logger.info(f"Received event: {json.dumps(event, default=json_serial)}")
     
     knowledge_base_id = os.environ['KNOWLEDGE_BASE_ID']
-    data_source_id = os.environ['DATA_SOURCE_ID']
-    
-    logger.info(f"Configuration: KnowledgeBase ID: {knowledge_base_id}, Data Source ID: {data_source_id}")
+    data_source_id    = os.environ['DATA_SOURCE_ID']
+    survey_ds_id      = os.environ['SURVEY_DATA_SOURCE_ID']
+
+    logger.info(
+        f"Configuration: KnowledgeBase ID: {knowledge_base_id}, "
+        f"General DataSource ID: {data_source_id}, Survey DataSource ID: {survey_ds_id}"
+    )
     
     results = []
 
@@ -52,16 +56,23 @@ def lambda_handler(event, context):
             if key.endswith('.metadata.json'):
                 logger.info(f"Skipping metadata file: {key}")
                 continue
-                
-            logger.info(f"Processing file: s3://{bucket}/{key}")
+
+            # choose which data source to use based on path
+            if key.startswith("documents/survey-ds/"):
+                ds_id = survey_ds_id
+            else:
+                ds_id = data_source_id
+
+            logger.info(f"Processing file: s3://{bucket}/{key} → dataSourceId={ds_id}")
+            
             document_metadata = get_metadata_file(bucket, key)
 
             # Start the data ingestion process
             try:
                 ingestion_params = {
                     'knowledgeBaseId': knowledge_base_id,
-                    'dataSourceId': data_source_id,
-                    'description': f"Ingestion triggered by Lambda for file: {key}"
+                    'dataSourceId':    ds_id,
+                    'description':     f"Ingestion triggered by Lambda for file: {key}"
                 }
                 if document_metadata:
                     ingestion_params['documentMetadata'] = document_metadata

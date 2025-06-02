@@ -62,7 +62,7 @@ resource "aws_iam_role_policy_attachment" "dbi_agents_bedrock_attachment" {
 resource "aws_lambda_permission" "allow_bucket" {
   statement_id  = "AllowExecutionFromS3Bucket"
   action        = "lambda:InvokeFunction"
-  function_name = aws_lambda_function.dbi_agents_data_sync.arn
+  function_name = aws_lambda_function.dbi_agents_data_sync.function_name
   principal     = "s3.amazonaws.com"
   source_arn    = aws_s3_bucket.dbi_agents_knowledgebase.arn
 }
@@ -105,7 +105,11 @@ resource "aws_iam_policy" "dbi_agents_lambda" {
         Action = [
           "s3:GetObject",
           "s3:HeadObject",
-          "s3:ListBucket"
+          "s3:ListBucket",
+          "s3:PutObject",
+          "s3:DeleteObject",
+          "s3:DeleteObjectVersion",
+          "s3:ListBucketVersions"
         ],
         Resource = [
           aws_s3_bucket.dbi_agents_knowledgebase.arn,

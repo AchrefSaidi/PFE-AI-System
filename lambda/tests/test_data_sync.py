@@ -36,10 +36,12 @@ def test_get_metadata_file_missing(monkeypatch, caplog):
     assert "No metadata file found" in caplog.text
 
 def test_lambda_handler_happy_path(monkeypatch):
-    monkeypatch.setenv('KNOWLEDGE_BASE_ID', 'kb123')
-    monkeypatch.setenv('DATA_SOURCE_ID',  'ds123')
+    # Ensure all required env vars are present
+    monkeypatch.setenv('KNOWLEDGE_BASE_ID',       'kb123')
+    monkeypatch.setenv('DATA_SOURCE_ID',          'ds123')
+    monkeypatch.setenv('SURVEY_DATA_SOURCE_ID',   'sd123')
+
     monkeypatch.setattr(data_sync, 'get_metadata_file', lambda b, k: {'agent_type': 'acra'})
-    #spy on Bedrock call
     recorded = {}
     class SpyBedrockAgent:
         def start_ingestion_job(self, **kwargs):
@@ -72,8 +74,9 @@ def test_lambda_handler_happy_path(monkeypatch):
     }
 
 def test_lambda_handler_skip_metadata(monkeypatch):
-    monkeypatch.setenv('KNOWLEDGE_BASE_ID', 'kb123')
-    monkeypatch.setenv('DATA_SOURCE_ID',  'ds123')
+    monkeypatch.setenv('KNOWLEDGE_BASE_ID',       'kb123')
+    monkeypatch.setenv('DATA_SOURCE_ID',          'ds123')
+    monkeypatch.setenv('SURVEY_DATA_SOURCE_ID',   'sd123')
 
     event = {
         'Records': [
@@ -85,8 +88,9 @@ def test_lambda_handler_skip_metadata(monkeypatch):
     assert json.loads(resp['body']) == []
 
 def test_lambda_handler_bedrock_error(monkeypatch):
-    monkeypatch.setenv('KNOWLEDGE_BASE_ID', 'kb123')
-    monkeypatch.setenv('DATA_SOURCE_ID',  'ds123')
+    monkeypatch.setenv('KNOWLEDGE_BASE_ID',       'kb123')
+    monkeypatch.setenv('DATA_SOURCE_ID',          'ds123')
+    monkeypatch.setenv('SURVEY_DATA_SOURCE_ID',   'sd123')
     monkeypatch.setattr(data_sync, 'get_metadata_file', lambda b, k: {})
 
     class ErrorAgent:
@@ -106,9 +110,35 @@ def test_lambda_handler_bedrock_error(monkeypatch):
 
 def test_lambda_handler_bad_event(monkeypatch):
     """A malformed event (no Records) bubbles up to the outer except → 500."""
-    monkeypatch.setenv('KNOWLEDGE_BASE_ID', 'kb123')
-    monkeypatch.setenv('DATA_SOURCE_ID',  'ds123')
+    monkeypatch.setenv('KNOWLEDGE_BASE_ID',       'kb123')
+    monkeypatch.setenv('DATA_SOURCE_ID',          'ds123')
+    monkeypatch.setenv('SURVEY_DATA_SOURCE_ID',   'sd123')
 
     resp = lambda_handler({'foo': 'bar'}, None)
     assert resp['statusCode'] == 500
     assert 'Error processing event' in resp['body']
+
+def test_lambda_handler_survey_prefix(monkeypatch):
+    # Ensure files under /documents/survey-ds/ use the survey DS ID
+    monkeypatch.setenv('KNOWLEDGE_BASE_ID',       'kb123')
+    monkeypatch.setenv('DATA_SOURCE_ID',          'ds123')
+    monkeypatch.setenv('SURVEY_DATA_SOURCE_ID',   'sd999')
+    monkeypatch.setattr(data_sync, 'get_metadata_file', lambda b, k: {})
+
+    recorded = {}
+    class SpyAgent:
+        def start_ingestion_job(self, **kwargs):
+            recorded.update(kwargs)
+            return {'ingestionJob': {'ingestionJobId': 'job999'}}
+    monkeypatch.setattr(data_sync, 'bedrock_agent', SpyAgent())
+
+    event = {
+        'Records': [
+            {'s3': {'bucket': {'name': 'bucket'}, 'object': {'key': 'documents/survey-ds/test.pdf'}}}
+        ]
+    }
+    resp = lambda_handler(event, None)
+    assert resp['statusCode'] == 200
+    body = json.loads(resp['body'])[0]
+    assert body['ingestionJobId'] == 'job999'
+    assert recorded['dataSourceId'] == 'sd999'
