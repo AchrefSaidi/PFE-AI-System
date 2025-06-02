@@ -4,9 +4,12 @@ import {
   ObjectCannedACL,
   CreateBucketCommand,
   HeadBucketCommand,
+  GetObjectCommand,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { NextResponse } from "next/server";
+import { Readable } from "stream";
+import * as xlsx from "xlsx";
 
 const s3 = new S3Client({
   endpoint: "http://localhost:9000",
@@ -27,6 +30,77 @@ async function ensureBucketExists(bucketName: string) {
     } else {
       throw err;
     }
+  }
+}
+
+async function streamToBuffer(readableStream: Readable): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of readableStream) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  return Buffer.concat(chunks);
+}
+
+async function convertXLSXtoCSV(
+  bucket: string,
+  key: string,
+  metadata: Record<string, string>
+) {
+  const obj = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
+  const body = await streamToBuffer(obj.Body as Readable);
+  const workbook = xlsx.read(body, { type: "buffer" });
+
+  const csvFiles: { name: string; content: string }[] = [];
+
+  workbook.SheetNames.forEach((sheetName) => {
+    const sheet = workbook.Sheets[sheetName];
+    const csv = xlsx.utils.sheet_to_csv(sheet);
+    csvFiles.push({ name: sheetName, content: csv });
+  });
+
+  const sourceExcelFile = key.split("/").pop();
+
+  for (const { name, content } of csvFiles) {
+    const csvKey = key.replace(/\.xlsx$/, `__${name}.csv`);
+    const metadataKey = `${csvKey}.metadata.json`;
+
+    const extendedMetadata = {
+      ...metadata,
+      source_excel_file: sourceExcelFile!,
+    };
+
+    await s3.send(
+      new PutObjectCommand({
+        Bucket: bucket,
+        Key: csvKey,
+        Body: content,
+        ContentType: "text/csv",
+        ACL: ObjectCannedACL.private,
+        Metadata: extendedMetadata,
+      })
+    );
+
+    const metadataBody = JSON.stringify(
+      {
+        metadataAttributes: {
+          ...extendedMetadata,
+          originalFileName: csvKey.split("/").pop(),
+          uploadedAt: new Date().toISOString(),
+        },
+      },
+      null,
+      2
+    );
+
+    await s3.send(
+      new PutObjectCommand({
+        Bucket: bucket,
+        Key: metadataKey,
+        Body: metadataBody,
+        ContentType: "application/json",
+        ACL: ObjectCannedACL.private,
+      })
+    );
   }
 }
 
@@ -83,6 +157,13 @@ export async function GET(req: Request) {
           getSignedUrl(s3, fileCmd, { expiresIn: 600 }),
           getSignedUrl(s3, metaCmd, { expiresIn: 600 }),
         ]);
+
+        if (fileName.endsWith(".xlsx")) {
+          setTimeout(
+            () => convertXLSXtoCSV(bucketName, fileKey, metadata),
+            2000
+          );
+        }
 
         return {
           fileName,

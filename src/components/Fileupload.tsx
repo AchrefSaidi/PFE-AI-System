@@ -203,11 +203,13 @@ export default function FileUpload() {
       <label className="block mb-4 border-2 border-dashed p-6 cursor-pointer rounded hover:border-gray-500">
         <UploadCloud className="mx-auto mb-2 text-gray-500" />
         <p className="text-center text-gray-400">
-          {files.length ? "Change PDFs" : "Click to select PDF files"}
+          {files.length
+            ? "Change SDF files (.xlsx)"
+            : "Click to select SDF Excel files"}
         </p>
         <input
           type="file"
-          accept="application/pdf"
+          accept=".xlsx"
           multiple
           className="hidden"
           onChange={handleFileChange}
