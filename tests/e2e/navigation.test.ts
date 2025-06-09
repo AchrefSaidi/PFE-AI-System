@@ -6,7 +6,7 @@ test.describe("Navigation and UI Tests", () => {
 
     await expect(page.locator("h1")).toHaveText("Welcome to Root Capital!");
 
-    await expect(page.locator("text=Go to Test Page")).toBeVisible();
+    await expect(page.locator("text=Acra chat")).toBeVisible();
   });
 
   test("Verify form input (if any)", async ({ page }) => {

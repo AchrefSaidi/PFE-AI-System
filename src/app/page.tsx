@@ -38,7 +38,7 @@ export default function Home() {
   };
 
   return (
-    <div className="min-h-screen flex flex-col items-center justify-center bg-gray-50 p-6">
+    <div className="min-h-screen flex flex-col items-center justify-center bg-gray-100 p-6">
       <main className="text-center space-y-6 max-w-2xl w-full">
         <Image
           src="/root-capital.png"
@@ -76,9 +76,9 @@ export default function Home() {
             {loading ? "Loading..." : "Submit"}
           </button>
 
-          <Link href="/test">
+          <Link href="/acra-chat">
             <button className="px-6 py-3 rounded-lg bg-gray-800 text-white font-semibold hover:bg-gray-900 transition">
-              Go to Test Page
+              Acra chat
             </button>
           </Link>
         </div>

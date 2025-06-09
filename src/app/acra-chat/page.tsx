@@ -1,0 +1,108 @@
+"use client";
+
+import { useState } from "react";
+import ReactMarkdown from "react-markdown";
+import { Send, Upload } from "lucide-react";
+
+export default function AcraChatPage() {
+  const [input, setInput] = useState("");
+  const [messages, setMessages] = useState<{ role: string; content: string }[]>(
+    []
+  );
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+
+  const handleSubmit = async () => {
+    if (!input.trim()) return;
+
+    const newMessage = { role: "user", content: input };
+    setMessages((prev) => [...prev, newMessage]);
+    setLoading(true);
+    setError("");
+
+    try {
+      const res = await fetch("/api/bedrock/acra", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: input }),
+      });
+
+      const data = await res.json();
+
+      if (res.ok && data?.response) {
+        setMessages((prev) => [
+          ...prev,
+          { role: "agent", content: data.response },
+        ]);
+      } else {
+        throw new Error(data?.error || "Unexpected error");
+      }
+
+      setInput("");
+    } catch (err) {
+      console.error(err);
+      setError("❌ Something went wrong while contacting the agent.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-gray-100 flex flex-col items-center p-6">
+      <main className="w-full max-w-3xl flex flex-col flex-grow">
+        <h1 className="text-3xl font-bold text-center text-gray-800 mb-6">
+          🌿 ACRA Expert Chat
+        </h1>
+
+        <div className="flex flex-col gap-4 overflow-y-auto flex-grow mb-6">
+          {messages.map((msg, idx) => (
+            <div
+              key={idx}
+              className={`whitespace-pre-wrap max-w-2xl px-5 py-3 rounded-lg shadow ${
+                msg.role === "user"
+                  ? "self-end bg-blue-900 text-white"
+                  : "self-start bg-white text-gray-900 border border-gray-200"
+              }`}
+            >
+              <ReactMarkdown>{msg.content}</ReactMarkdown>
+            </div>
+          ))}
+        </div>
+
+        {loading && <p className="text-gray-600 mb-4">Loading response...</p>}
+        {error && <p className="text-red-600 font-semibold mb-4">{error}</p>}
+
+        <div className="bg-white border border-gray-300 rounded-xl p-2 flex items-end space-x-2 shadow-sm">
+          <textarea
+            placeholder="Ask the ACRA agent something..."
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(e) =>
+              e.key === "Enter" && !e.shiftKey && handleSubmit()
+            }
+            rows={2}
+            className="flex-grow resize-none border-none focus:ring-0 focus:outline-none text-sm text-gray-900 placeholder-gray-400 bg-transparent pt-2 leading-tight"
+            disabled={loading}
+          />
+
+          <button
+            onClick={handleSubmit}
+            disabled={loading || !input.trim()}
+            className="rounded-lg p-2 bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-50 transition-colors"
+          >
+            <Send className="w-5 h-5" />
+          </button>
+
+          <button
+            onClick={() =>
+              (window.location.href = "/admin/knowledgebase/upload")
+            }
+            className="rounded-lg p-2 bg-gray-100 hover:bg-gray-200 text-gray-700 transition-colors"
+          >
+            <Upload className="w-5 h-5" />
+          </button>
+        </div>
+      </main>
+    </div>
+  );
+}
