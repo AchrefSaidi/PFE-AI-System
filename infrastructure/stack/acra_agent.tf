@@ -18,6 +18,18 @@ resource "aws_bedrockagent_agent" "dbi_agents_acra_agent" {
   - When working with survey files, first search for "survey structure guide" to understand the hierarchical relationships in the data.
   - Pay attention to the hierarchical structure of survey questions based on their Level and Code values.
 
+  ## Survey Analysis Capability
+  When users ask you to analyze survey files or survey data, use the SurveyAnalyzer action group:
+  - Call the analyzeSurvey operation
+  - Provide the survey name/identifier
+  - Explain the results to the user
+
+  Example triggers:
+  - "Analyze survey"
+  - "Look at the survey files" 
+  - "Check the survey data"
+  - "Review survey structure"
+
   When analyzing surveys:
   - First search and review the survey structure guide document in the knowledge base
   - Remember that survey data follows a hierarchical structure where parent-child relationships are defined by Level and parent_code fields
@@ -272,4 +284,170 @@ resource "aws_bedrockagent_agent_action_group" "acra_filtered_kb_actions" {
       }
     })
   }
+}
+
+############## Action group survey analysis ##############
+data "archive_file" "survey_analyzer_zip" {
+  type        = "zip"
+  output_path = "${path.module}/../../lambda/survey_analyzer.zip"
+  
+  source {
+    content  = file("${path.module}/../../lambda/survey_analyzer.py")
+    filename = "survey_analyzer.py"
+  }
+}
+
+resource "aws_lambda_function" "survey_analyzer" {
+  function_name    = "survey-analyzer-${terraform.workspace}"
+  filename         = data.archive_file.survey_analyzer_zip.output_path
+  source_code_hash = data.archive_file.survey_analyzer_zip.output_base64sha256
+  handler          = "survey_analyzer.handler"
+  runtime          = "python3.10"
+  timeout          = 300
+  memory_size      = 256
+  role             = aws_iam_role.survey_analyzer.arn
+  
+  layers = [
+    "arn:aws:lambda:eu-central-1:336392948345:layer:AWSSDKPandas-Python310:7"
+  ]
+  environment {
+    variables = {
+      S3_BUCKET = aws_s3_bucket.dbi_agents_knowledgebase.id
+    }
+  }
+}
+
+resource "aws_iam_role" "survey_analyzer" {
+  name = "survey-analyzer-${terraform.workspace}"
+  
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Action = "sts:AssumeRole"
+      Effect = "Allow"
+      Principal = {
+        Service = "lambda.amazonaws.com"
+      }
+    }]
+  })
+}
+
+resource "aws_iam_policy" "survey_analyzer" {
+  name = "survey-analyzer-${terraform.workspace}"
+  
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect = "Allow"
+        Action = [
+          "logs:CreateLogGroup",
+          "logs:CreateLogStream",
+          "logs:PutLogEvents"
+        ]
+        Resource = "arn:aws:logs:*:*:*"
+      },
+      {
+        Effect = "Allow"
+        Action = [
+          "s3:GetObject",
+          "s3:ListBucket",
+          "s3:PutObject"
+        ]
+        Resource = [
+          aws_s3_bucket.dbi_agents_knowledgebase.arn,
+          "${aws_s3_bucket.dbi_agents_knowledgebase.arn}/*"
+        ]
+      }
+    ]
+  })
+}
+
+resource "aws_iam_role_policy_attachment" "survey_analyzer_attachment" {
+  role       = aws_iam_role.survey_analyzer.name
+  policy_arn = aws_iam_policy.survey_analyzer.arn
+}
+
+resource "aws_lambda_permission" "allow_bedrock_survey_analyzer" {
+  statement_id  = "AllowBedrockInvokeSurveyAnalyzer"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.survey_analyzer.function_name
+  principal     = "bedrock.amazonaws.com"
+}
+
+resource "aws_bedrockagent_agent_action_group" "acra_survey_analyzer" {
+  agent_id          = aws_bedrockagent_agent.dbi_agents_acra_agent.id
+  action_group_name = "SurveyAnalyzer"
+  description       = "Analyze survey files and extract insights"
+  agent_version     = "DRAFT"
+
+  action_group_executor {
+    lambda = aws_lambda_function.survey_analyzer.arn
+  }
+
+api_schema {
+  payload = jsonencode({
+    openapi = "3.0.0"
+    info = {
+      title   = "Survey Analyzer API"
+      version = "1.0.0"
+    }
+    paths = {
+      "/analyze" = {
+        post = {
+          description = "Analyze survey files without generating Excel"
+          operationId = "analyzeSurvey"
+          requestBody = {
+            required = true
+            content = {
+              "application/json" = {
+                schema = {
+                  type = "object"
+                  properties = {
+                    survey_name = {
+                      type = "string"
+                      description = "Survey identifier"
+                    }
+                  }
+                }
+              }
+            }
+          }
+          responses = {
+            "200" = {
+              description = "Analysis results"
+            }
+          }
+        }
+      }
+      "/generate" = {
+        post = {
+          description = "Analyze survey and generate XLSX file"
+          operationId = "generateSurvey"
+          requestBody = {
+            required = true
+            content = {
+              "application/json" = {
+                schema = {
+                  type = "object"
+                  properties = {
+                    survey_name = {
+                      type = "string"
+                      description = "Survey identifier"
+                    }
+                  }
+                }
+              }
+            }
+          }
+          responses = {
+            "200" = {
+              description = "Analysis results and generated file info"
+            }
+          }
+        }
+      }
+    }
+  })
+}
 }
