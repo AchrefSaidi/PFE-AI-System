@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import ReactMarkdown from "react-markdown";
-import { Send, Upload } from "lucide-react";
+import { Send, Upload, FileSpreadsheet } from "lucide-react";
 
 export default function AcraChatPage() {
   const [input, setInput] = useState("");
@@ -11,6 +11,9 @@ export default function AcraChatPage() {
   );
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+
+  const surveyName = "2024_survey_en_0010g00001lQzcfAAC-355182";
+  const generateExcelPrompt = `Call analyzeSurvey for survey ${surveyName} Generate enhanced XLSX for the 2024 survey`;
 
   const handleSubmit = async () => {
     if (!input.trim()) return;
@@ -42,6 +45,37 @@ export default function AcraChatPage() {
     } catch (err) {
       console.error(err);
       setError("❌ Something went wrong while contacting the agent.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleGenerateExcel = async () => {
+    const newMessage = { role: "user", content: generateExcelPrompt };
+    setMessages((prev) => [...prev, newMessage]);
+    setLoading(true);
+    setError("");
+
+    try {
+      const res = await fetch("/api/bedrock/acra", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: generateExcelPrompt }),
+      });
+
+      const data = await res.json();
+
+      if (res.ok && data?.response) {
+        setMessages((prev) => [
+          ...prev,
+          { role: "agent", content: data.response },
+        ]);
+      } else {
+        throw new Error(data?.error || "Unexpected error");
+      }
+    } catch (err) {
+      console.error(err);
+      setError("❌ Failed to generate Excel via agent.");
     } finally {
       setLoading(false);
     }
@@ -89,8 +123,18 @@ export default function AcraChatPage() {
             onClick={handleSubmit}
             disabled={loading || !input.trim()}
             className="rounded-lg p-2 bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-50 transition-colors"
+            title="Send Message"
           >
             <Send className="w-5 h-5" />
+          </button>
+
+          <button
+            onClick={handleGenerateExcel}
+            disabled={loading}
+            className="rounded-lg p-2 bg-green-600 hover:bg-green-700 text-white disabled:opacity-50 transition-colors"
+            title="Generate Excel"
+          >
+            <FileSpreadsheet className="w-5 h-5" />
           </button>
 
           <button
@@ -98,6 +142,7 @@ export default function AcraChatPage() {
               (window.location.href = "/admin/knowledgebase/upload")
             }
             className="rounded-lg p-2 bg-gray-100 hover:bg-gray-200 text-gray-700 transition-colors"
+            title="Upload Document"
           >
             <Upload className="w-5 h-5" />
           </button>
