@@ -36,7 +36,7 @@
     "eslint-config-prettier": "^10.0.2",
     "eslint-plugin-prettier": "^5.2.3",
     "lefthook": "^1.11.13",
-    "node-pg-migrate": "^7.9.1",
+    "node-pg-migrate": "^8.0.3",
     "pg": "^8.14.1",
     "postcss": "^8.5.3",
     "prettier": "^3.5.2",
