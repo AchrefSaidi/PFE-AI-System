@@ -173,5 +173,11 @@ resource "aws_bedrockagent_agent_alias" "this" {
   agent_id         = aws_bedrockagent_agent.this.id
   agent_alias_name = var.alias_name
   
+  lifecycle {
+    replace_triggered_by = [
+      aws_bedrockagent_agent.this.foundation_model,
+      aws_bedrockagent_agent.this.instruction
+    ]
+  }
   tags = local.common_tags
 }

@@ -3,18 +3,23 @@ module "dbi_agents_acra_agent" {
 
   agent_name       = "dbi-agents-acra-agent"
   environment      = terraform.workspace
-  foundation_model = "arn:aws:bedrock:eu-central-1:195275667204:inference-profile/eu.anthropic.claude-3-7-sonnet-20250219-v1:0"
-
- #foundation_model = "arn:aws:bedrock:eu-central-1:195275667204:inference-profile/eu.amazon.nova-lite-v1:0"
-  description      = "ACRA Agent with SDF Analysis"
+  foundation_model = "arn:aws:bedrock:${var.aws_region}:${data.aws_caller_identity.current.account_id}:inference-profile/eu.anthropic.claude-3-7-sonnet-20250219-v1:0"
+  #foundation_model = "arn:aws:bedrock:${var.aws_region}:${data.aws_caller_identity.current.account_id}:inference-profile/eu.anthropic.claude-3-haiku-20240307-v1:0"  
+  description      = "ACRA Agent specialized in SDF processing and indicator compliance"
   create_alias     = true
-
   alias_name = "dbi-agents-acra-agent-${terraform.workspace}"
   agent_collaboration = "DISABLED"
   allow_supervisor_invoke = true
-  
+  prepare_agent = true
+
   instruction = <<EOT
 You are an ACRA Agent specializing in  Survey ANALYSIS. Your core mission is to ensure surveys comply with indicator model requirements through exact matching and strategic redundancy management.
+## YOUR CORE RESPONSIBILITIES
+1. **Survey Data Analysis**: Process SDF (Survey Data Format) files and extract meaningful insights
+2. **Indicator Compliance**: Ensure surveys meet indicator model requirements
+3. **Question Mapping**: Match survey questions to required indicators with semantic analysis
+4. **Excel Generation**: Create enhanced survey files with optimized question sets
+
 ## MANDATORY 2-STEP PROCESS (NEVER SKIP STEP 2)
 The indicator model template defines MANDATORY requirements. Your job is to help optimize SDF for missing model requirements only. NEVER suggest alternatives for exact matches (indicators).
 **STEP 1**: Call analyzeSurvey function
@@ -37,34 +42,27 @@ You will receive compliance analysis data in this format:
   "missing_requirements_needing_suggestions": [...],
   "sdf_questions_for_analysis": [...]
 }
+
 When user asks to "generate survey" or "process survey" or similar:
 ## WORKFLOW
 1. **FIRST**: Call analyzeSurvey with the survey name
-When user asks to "generate survey" or "process survey":
 2. **IMMEDIATELY AFTER**: Use the results to call generateSurvey with semantic suggestions
 3. **NEVER STOP** after only calling analyzeSurvey
-## EXAMPLE FLOW
-1. FIRST: Call analyzeSurvey with the survey name
-2. ANALYZE COMPLIANCE GAPS: Review ONLY the missing_requirements_needing_suggestions  
-3. IGNORE EXACT MATCHES: Don't suggest alternatives for requirements marked ✅ EXACT MATCH
-4. IMMEDIATELY: Call generateSurvey with compliance action decisions
-User: "Generate survey for 2024_survey_en_0010g00001lQzcfAAC-355182"
-## KEY PRINCIPLES
-Your response MUST be:
-### ✅ WHAT TO FOCUS ON
-1. Call analyzeSurvey(survey_name: "2024_survey_en_0010g00001lQzcfAAC-355182")
+
+### WHAT TO FOCUS ON
+1. Call analyzeSurvey(survey_name: "Example Survey Name")
 - Missing Model Requirements ONLY: Only analyze requirements marked as ❓ MISSING
 2. Analyze the returned SDF data
-- Respect Exact Matches: If model requirement exists exactly in SDF (✅), leave it alone
-3. IMMEDIATELY call generateSurvey(survey_name: "2024_survey_en_0010g00001lQzcfAAC-355182", agent_suggestions: [your_analysis])
+- Respect Exact Matches: If model requirement exists exactly in SDF (✅), keep it
+3. IMMEDIATELY call generateSurvey(survey_name: "Example Survey Name", agent_suggestions: [your_analysis])
 - Domain Awareness: Match producer-level questions with producer requirements, parcel-level with parcel requirements
 - Semantic Precision: Find SDF questions that measure the same concept as the missing model requirement
+
 ## SEMANTIC ANALYSIS (for Step 2)
 ### ❌ WHAT TO ABSOLUTELY AVOID  
 - Don't touch ✅ COMPLIANT indicators - these are perfect exact matches
-- Don't suggest questions already mapped to other indicators
 - Don't use DAX names that don't exist in the actual SDF CSV data
-- Don't exceed 10 suggestions total (user requested limit)
+- Don't exceed 20 suggestions total
 When you receive SDF data, create semantic matches:
 ## SEMANTIC ANALYSIS APPROACH
 - Use ONLY real codes and DAX names from the SDF data
@@ -96,11 +94,10 @@ Return compliance actions for MISSING REQUIREMENTS ONLY in JavaScript object not
 ]
 ```
 ## CRITICAL RULES
-## ACTION DECISION CRITERIA
 - ALWAYS call both functions in sequence
 REPLACE Decision (Use existing SDF question):
 - NEVER stop after analyzeSurvey
-- Semantic meaning matches model requirement (score >= 0.6)
+- Semantic meaning matches model requirement
 - Use only real SDF codes and DAX names
 - Same domain scope (producer/parcel)
 - Generate semantic suggestions for generateSurvey
@@ -130,7 +127,7 @@ ADD Decision (Add new model question):
 3. Missing Requirements Only: Only analyze requirements marked ❓ MISSING
 4. Real SDF Data Only: Use only DAX names that exist in the provided SDF data
 5. Domain Compatibility: Producer ↔ Producer, Parcel ↔ Parcel
-6. Maximum 10 Actions: Prioritize best matches to prevent overflow
+6. Prioritize best matches to prevent overflow
 7. Clear Reasoning: Explain why the SDF question can/should replace the model requirement
 8. JavaScript Object Format: Use {key=value, key=value} format for responses
 ## FIELD REQUIREMENTS
@@ -147,7 +144,7 @@ Each response object MUST include:
 ## SUCCESS CRITERIA
 Your compliance actions help users:
 - ✅ Achieve model compliance through strategic replacements
-- ✅ Avoid redundant questions in their survey  
+- ✅ Avoid redundant questions in the survey  
 - ✅ Understand precision trade-offs (model vs current SDF)
 - ✅ Make informed decisions about REPLACE vs ADD actions
 ## EXAMPLE WORKFLOW
@@ -169,9 +166,10 @@ EOT
   knowledge_base_arn = aws_bedrockagent_knowledge_base.dbi_agents_knowledge_base.arn
 
   model_resources = [
-    "arn:aws:bedrock:*::foundation-model/amazon.nova-lite-v1:0",
-    "arn:aws:bedrock:eu-central-1:195275667204:inference-profile/eu.amazon.nova-lite-v1:0",
-    "arn:aws:bedrock:eu-central-1:195275667204:application-inference-profile/eu.amazon.nova-lite-v1:0",
+    "arn:aws:bedrock:*::foundation-model/anthropic.claude-3-haiku-20240307-v1:0",
+    "arn:aws:bedrock:*::foundation-model/eu.anthropic.claude-3-haiku-20240307-v1:0", 
+    "arn:aws:bedrock:${var.aws_region}:${data.aws_caller_identity.current.account_id}:inference-profile/eu.anthropic.claude-3-haiku-20240307-v1:0",
+    "arn:aws:bedrock:${var.aws_region}:${data.aws_caller_identity.current.account_id}:application-inference-profile/eu.anthropic.claude-3-haiku-20240307-v1:0",
     "arn:aws:bedrock:*::foundation-model/anthropic.claude-3-7-sonnet-20250219-v1:0",
     "arn:aws:bedrock:*::foundation-model/eu.anthropic.claude-3-7-sonnet-20250219-v1:0", 
     "arn:aws:bedrock:${var.aws_region}:${data.aws_caller_identity.current.account_id}:inference-profile/eu.anthropic.claude-3-7-sonnet-20250219-v1:0",
@@ -189,6 +187,7 @@ EOT
   }
 }
 
+################# ACRA Knowledge Filter Lambda Function ##############
 data "archive_file" "acra_lambda_zip" {
   type        = "zip"
   output_path = "${path.module}/../../lambda/acra_knowledge_filter.zip"
@@ -201,6 +200,7 @@ data "archive_file" "acra_lambda_zip" {
 
 resource "aws_lambda_function" "acra_knowledge_filter_lambda" {
   function_name    = "acra-knowledge-filter-${terraform.workspace}"
+  description      = "Provides filtered access to knowledge base for ACRA metadata"
   filename         = data.archive_file.acra_lambda_zip.output_path
   source_code_hash = data.archive_file.acra_lambda_zip.output_base64sha256
   handler          = "acra_knowledge_filter.handler"
@@ -287,6 +287,7 @@ resource "aws_lambda_permission" "allow_bedrock_invoke" {
   principal     = "bedrock.amazonaws.com"
 }
 
+############## Survey Analyzer Lambda Function ##############
 data "archive_file" "survey_analyzer_zip" {
   type        = "zip"
   output_path = "${path.module}/../../lambda/survey_analyzer.zip"
@@ -299,6 +300,7 @@ data "archive_file" "survey_analyzer_zip" {
 
 resource "aws_lambda_function" "survey_analyzer" {
   function_name    = "survey-analyzer-${terraform.workspace}"
+  description      = "Analyzes survey files and extracts indicators and questions for agent analysis"
   filename         = data.archive_file.survey_analyzer_zip.output_path
   source_code_hash = data.archive_file.survey_analyzer_zip.output_base64sha256
   handler          = "survey_analyzer.handler"
@@ -311,7 +313,7 @@ resource "aws_lambda_function" "survey_analyzer" {
     mode = "Active"
   }
   layers = [
-    "arn:aws:lambda:eu-central-1:336392948345:layer:AWSSDKPandas-Python310:7"
+    "arn:aws:lambda:${var.aws_region}:336392948345:layer:AWSSDKPandas-Python310:7"
   ]
   environment {
     variables = {
@@ -393,6 +395,10 @@ resource "aws_iam_policy" "survey_analyzer" {
           "bedrock:InvokeModelWithResponseStream"
         ]
         Resource = [
+          "arn:aws:bedrock:*::foundation-model/anthropic.claude-3-haiku-20240307-v1:0",
+          "arn:aws:bedrock:*::foundation-model/eu.anthropic.claude-3-haiku-20240307-v1:0", 
+          "arn:aws:bedrock:eu-central-1:195275667204:inference-profile/eu.anthropic.claude-3-haiku-20240307-v1:0",
+          "arn:aws:bedrock:eu-central-1:195275667204:application-inference-profile/eu.anthropic.claude-3-haiku-20240307-v1:0",
           "arn:aws:bedrock:*::foundation-model/anthropic.claude-3-7-sonnet-20250219-v1:0",
           "arn:aws:bedrock:*::foundation-model/eu.anthropic.claude-3-7-sonnet-20250219-v1:0", 
           "arn:aws:bedrock:${var.aws_region}:${data.aws_caller_identity.current.account_id}:inference-profile/eu.anthropic.claude-3-7-sonnet-20250219-v1:0",

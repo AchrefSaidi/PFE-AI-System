@@ -16,3 +16,8 @@ output "agent_alias_arn" {
   description = "The ARN of the Bedrock agent alias"
   value       = var.create_alias ? aws_bedrockagent_agent_alias.this[0].agent_alias_arn : null
 }
+
+output "agent_role_name" {
+  description = "The name of the IAM role created for the agent"
+  value       = aws_iam_role.agent.name
+}

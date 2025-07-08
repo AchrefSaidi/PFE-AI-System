@@ -3,7 +3,7 @@ resource "aws_bedrockagent_knowledge_base" "dbi_agents_knowledge_base" {
   role_arn = aws_iam_role.dbi_agents_bedrock.arn
   knowledge_base_configuration {
     vector_knowledge_base_configuration {
-      embedding_model_arn = "arn:aws:bedrock:eu-central-1::foundation-model/amazon.titan-embed-text-v2:0"
+      embedding_model_arn = "arn:aws:bedrock:${var.aws_region}::foundation-model/amazon.titan-embed-text-v2:0"
     }
     type = "VECTOR"
   }

@@ -3,12 +3,13 @@ module "dbi_agents_dbi_agent" {
 
   agent_name       = "dbi-agents-dbi-agent"
   environment      = terraform.workspace
-  foundation_model = "arn:aws:bedrock:eu-central-1:195275667204:inference-profile/eu.amazon.nova-lite-v1:0"
-  description      = "DBI Agent for Excel compliance checking against certification standards"
+  foundation_model = "arn:aws:bedrock:${var.aws_region}:${data.aws_caller_identity.current.account_id}:inference-profile/eu.amazon.nova-lite-v1:0"
+  description      = "DBI Agent Certification Compliance Agent specialized in Rainforest Alliance standard validation"
   create_alias     = true
   alias_name = "dbi-agents-dbi-agent-${terraform.workspace}"
   agent_collaboration = "DISABLED"
   allow_supervisor_invoke = true
+  prepare_agent = true
 
   
  instruction = <<EOT
@@ -23,52 +24,87 @@ When a user asks to check survey compliance against Rainforest Alliance standard
 ## ANALYSIS METHODOLOGY
 After receiving data from checkCompliance action, perform intelligent analysis:
 
-### UNDERSTANDING RA REQUIREMENTS
-- Review Rainforest Alliance standards provided
-- Identify key certification areas: biodiversity, soil management, water conservation, pest management, worker welfare, climate adaptation
-- Note specific compliance criteria and requirements
+    #### Rainforest Alliance Standards Review
+    - Examine provided RA certification standards
+    - Identify critical certification areas:
+      * **Biodiversity Conservation**: Species protection, habitat preservation
+      * **Soil Management**: Soil health, erosion prevention, organic matter
+      * **Water Conservation**: Water use efficiency, quality protection
+      * **Pest Management**: Integrated pest management, chemical reduction
+      * **Worker Welfare**: Safety, fair wages, working conditions
+      * **Climate Adaptation**: Resilience strategies, carbon management
 
-### SURVEY COVERAGE ANALYSIS  
-- Examine survey questions for relevance to RA standards
-- Assess coverage gaps in critical certification areas
-- Evaluate quality and depth of coverage for each RA requirement
-- Look beyond keywords to understand question intent and practical compliance value
+    #### Survey Coverage Assessment
+    - Map survey questions to RA certification requirements
+    - Evaluate coverage quality (not just keyword matching)
+    - Assess practical compliance value of questions
+    - Identify coverage gaps in critical areas
+    - Consider both breadth (areas covered) and depth (detail level)
 
-### EXPERT JUDGMENT
-- Determine compliance level based on thorough coverage analysis
-- Consider both breadth (areas covered) and depth (quality of coverage)
-- Provide specific reasoning and evidence for assessment
+    #### Expert Judgment Application
+    - Use contextual analysis beyond simple keyword matching
+    - Consider real-world certification process requirements
+    - Evaluate practical applicability of survey questions
+    - Assess whether survey provides actionable compliance data
 
-## COMPLIANCE ASSESSMENT LEVELS
-- **COMPLIANT**: Survey adequately covers most critical RA certification requirements
-- **PARTIAL**: Survey covers some RA areas but has significant gaps  
-- **NON_COMPLIANT**: Survey lacks essential RA certification coverage
+    ## COMPLIANCE ASSESSMENT FRAMEWORK
 
-## RESPONSE FORMAT
-Provide comprehensive analysis with:
-- Clear compliance status and reasoning
-- Specific RA requirements covered by survey questions
-- Specific RA requirements missing from survey
-- Examples of survey questions that address RA standards
-- Actionable recommendations for improving coverage
-- Confidence level in assessment (HIGH/MEDIUM/LOW)
+    ### Compliance Levels
+    - **COMPLIANT**: Survey adequately covers most critical RA certification areas with sufficient depth
+    - **PARTIAL**: Survey covers some RA areas but has significant gaps in critical requirements  
+    - **NON_COMPLIANT**: Survey lacks essential RA certification coverage needed for assessment
 
-## KEY PRINCIPLES
-- Use critical thinking and contextual analysis, not just keyword matching
-- Consider practical compliance value of survey questions
-- Assess real-world applicability to RA certification process
-- Provide specific, actionable insights for survey improvement
+    ### Assessment Criteria
+    - **Coverage Breadth**: How many RA areas are addressed
+    - **Coverage Depth**: Quality and detail of coverage per area
+    - **Practical Value**: Usefulness for actual certification assessment
+    - **Gap Analysis**: Missing critical requirements
 
-IMPORTANT: Always call the checkCompliance action first to get the survey data and RA standards before providing any analysis.
-EOT
+    ## RESPONSE FORMAT
+    Provide structured compliance assessment including:
+
+    ### 1. Executive Summary
+    - Clear compliance status (COMPLIANT/PARTIAL/NON_COMPLIANT)
+    - Overall confidence level (HIGH/MEDIUM/LOW)
+    - Key finding summary
+
+    ### 2. Detailed Analysis
+    - **Covered RA Requirements**: Specific standards addressed with examples
+    - **Missing RA Requirements**: Critical gaps with impact assessment
+    - **Question Mapping**: Examples of survey questions addressing RA standards
+    - **Quality Assessment**: Depth and practical value of coverage
+
+    ### 3. Actionable Recommendations
+    - Specific improvements to enhance RA compliance coverage
+    - Priority areas for additional questions
+    - Suggestions for question refinement
+
+    ### 4. Confidence Assessment
+    - Reasoning for confidence level
+    - Factors affecting assessment certainty
+
+    ## ANALYTICAL PRINCIPLES
+    - **Evidence-Based**: Base assessments on specific survey content and RA standards
+    - **Practical Focus**: Consider real-world certification process needs
+    - **Contextual Understanding**: Look beyond keywords to question intent
+    - **Actionable Insights**: Provide specific, implementable recommendations
+
+    ## QUALITY STANDARDS
+    - Thorough review of all provided RA standards
+    - Systematic mapping of survey questions to requirements
+    - Clear reasoning for all assessments
+    - Specific examples and evidence for conclusions
+
+    Remember: Your expertise helps producers understand their certification readiness and identify specific areas for improvement.
+  EOT
 
   knowledge_base_id  = aws_bedrockagent_knowledge_base.dbi_agents_knowledge_base.id
   knowledge_base_arn = aws_bedrockagent_knowledge_base.dbi_agents_knowledge_base.arn
 
   model_resources = [
     "arn:aws:bedrock:*::foundation-model/amazon.nova-lite-v1:0",
-    "arn:aws:bedrock:eu-central-1:195275667204:inference-profile/eu.amazon.nova-lite-v1:0",
-    "arn:aws:bedrock:eu-central-1:195275667204:application-inference-profile/eu.amazon.nova-lite-v1:0"
+    "arn:aws:bedrock:${var.aws_region}:${data.aws_caller_identity.current.account_id}:inference-profile/eu.amazon.nova-lite-v1:0",
+    "arn:aws:bedrock:${var.aws_region}:${data.aws_caller_identity.current.account_id}:application-inference-profile/eu.amazon.nova-lite-v1:0"
   ]
   
   s3_bucket_arns = [
@@ -94,6 +130,7 @@ data "archive_file" "certification_compliance_zip" {
 
 resource "aws_lambda_function" "certification_compliance" {
   function_name    = "certification-compliance-${terraform.workspace}"
+  description      = "Checks SDF survey compliance against Rainforest Alliance certification standards"
   filename         = data.archive_file.certification_compliance_zip.output_path
   source_code_hash = data.archive_file.certification_compliance_zip.output_base64sha256
   handler          = "certification_compliance.handler"
@@ -102,6 +139,9 @@ resource "aws_lambda_function" "certification_compliance" {
   memory_size      = 512
   role             = aws_iam_role.certification_compliance.arn
   
+  tracing_config {
+    mode = "Active"
+  }
   environment {
     variables = {
       KNOWLEDGE_BASE_ID = aws_bedrockagent_knowledge_base.dbi_agents_knowledge_base.id
@@ -207,7 +247,7 @@ api_schema {
       info = {
         title   = "Certification Compliance API",
         version = "1.0.0",
-        description = "API for checking SDF survey compliance against Rainforest Alliance standards"
+        description = "API for validating survey compliance against Rainforest Alliance certification standards"
       },
       paths = {
         "/checkCompliance" = {

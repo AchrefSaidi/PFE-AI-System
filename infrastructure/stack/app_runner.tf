@@ -26,7 +26,6 @@ resource "aws_apprunner_service" "dbi_agents" {
           PORT              = "3000"
           BEDROCK_ACRA_AGENT_ID           = module.dbi_agents_acra_agent.agent_id
           BEDROCK_ACRA_AGENT_ALIAS_ID     = module.dbi_agents_acra_agent.agent_alias_id
-          _X_AMZN_TRACE_ID     = ""
           XRAY_TRACING_ENABLED = "true"
         }
       }
@@ -242,4 +241,3 @@ resource "aws_apprunner_observability_configuration" "dbi_agents" {
     Environment = terraform.workspace
   }
 }
-
