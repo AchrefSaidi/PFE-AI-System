@@ -6,7 +6,12 @@ import csv
 import uuid
 from io import StringIO, BytesIO
 from datetime import datetime
+from typing import Dict, List, Optional, Tuple
 import re
+
+# =============================================================================
+# CONFIGURATION
+# =============================================================================
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
@@ -19,162 +24,143 @@ try:
 except ImportError:
     raise ImportError("openpyxl library required")
 
-# =============================================================================
-# CONSTANTS
-# =============================================================================
-
-CLIMATE_TYPES = ['exposure', 'sensitivity', 'adaptation']
-KEY_CLIMATE_INDICATORS = ['AGE', 'EROSION', 'PRODUCTIVITY', 'INCOME', 'PEST', 'SHADE', 'TRAINING', 'FERTILITY']
-
-EXCEL_FIELD_MAPPING = {
-    'indicator': 'indicator_type', 
-    'variable': 'variable', 
-    'abbreviation': 'abbreviation',
-    'variable code': 'variable_code', 
-    'indicator_code': 'indicator_code', 
-    'sdf questions list': 'sdf_questions', 
-    'result 0 (0%)': 'result_0', 
-    'result 0.5 (50%)': 'result_50', 
-    'result 1 (100%)': 'result_100',
-    'notes': 'notes', 
-    'weight exposure 1': 'weight_1', 
-    'weight exposure 2': 'weight_2', 
-    'weight exposure 3': 'weight_3'
+INDICATOR_CODE_MAPPING = {
+    'sensibilidad - EDAD': 'var_edad_plantas',
+    'sensibilidad - EROSIÓN': 'var_riesgo_erosion_suelo',
+    'sensibilidad - GENETICA': 'var_genetica_plantas',
+    'sensibilidad - TEJIDO': 'var_rehabilitacion_tejido_prod',
+    'sensibilidad - PRODUCTIVIDAD': 'var_productividad',
+    'sensibilidad - INGRESOS': 'var_dependencia_economica_cafe',
+    'sensibilidad - PLAGAS': 'var_plagenf',
+    'adaptación - SOMBRA': 'var_densidad_sombra',
+    'adaptación - COBERTURA': 'var_cobertura',
+    'adaptación - MIP': 'var_mip',
+    'adaptación - CAPACITACIÓN': 'var_capacitacion',
+    'adaptación - SUPERFICIE': 'var_superficie_total',
+    'adaptación - FERTILIDAD': 'var_fertilidad_suelo',
+    'adaptación - RENOVACIÓN': 'var_renovacion_sostenible',
+    'adaptación - POSTCOSECHA': 'var_postcosecha',
+    'exposición - ALTITUD': 'var_altitud',
+    'exposición - CIAT': 'var_CIAT',
+    'calc - EDAD': 'gen_edad_plantas_prom_pond',
+    'calc - TOLERANTE': 'gen_porcentaje_variedades_tolerantes_roya',
+    'calc - PRODUCTIVIDAD': 'gen_productividad_por_hectarea_parcela',
+    'calc - RENOVACION': 'gen_parcela_cafe_area_renovacion_porcentaje'
 }
 
+# Comprehensive field mappings
+FIELD_PATTERNS = {
+    'indicator_code': ['indicator_code', 'codigo variable', 'variable code', 'Codigo Variable', 'Variable code'],
+    'questions_to_use': ['Questions to use', 'questions_to_use', 'Ejemplo de preguntas por usar'],
+    'question_text': ['Text of the question*', 'text', 'Texto de la Pregunta *'],
+    'code': ['Code*', 'code', 'Codigo *', 'codigo'],
+    'dax_name': ['DAX Name', 'dax_name', 'nombre DAX']
+}
+
+FILE_TYPE_PATTERNS = {
+    'SDF': ['__fed.csv', '__sdf(fed).csv'],
+    'INDICATORS_MODEL': ['__modelo indicadores.csv', '__indicators model.csv'],
+    'INDICATORS': ['__indicadores.csv', '__indicators.csv']
+}
+
+INVALID_CODES = [
+    'codigo variable', 'variable code', 'indicator_code', 'header', 'codigo', 'variable', 'code', 'ejemplo', 'example'
+]
+
+DEFAULT_WEIGHTS = {'weight_1': 2, 'weight_2': 2, 'weight_3': 1}
+
+# Business rules
+MIN_RELEVANCE_SCORE = 0.3
+MIN_REPLACE_SCORE = 0.6
+MIN_CODE_LENGTH = 3
+
 # =============================================================================
-# EVENT PARSING
+# UTILITIES
 # =============================================================================
 
-def get_survey_name(event):
+def safe_exec(func, default=None, msg="Operation failed"):
+    """Safe execution with error handling"""
+    try:
+        return func()
+    except Exception as e:
+        logger.error(f"{msg}: {e}")
+        return default
+
+def get_field(row: Dict, field_patterns: List[str]) -> str:
+    """Get field value using pattern matching"""
+    for field in field_patterns:
+        if field in row and row[field] and str(row[field]).strip():
+            return str(row[field]).strip()
+    return ''
+
+def detect_language(files: List[Dict]) -> str:
+    """Detect survey language"""
+    for file_info in files:
+        lang = file_info.get('metadata', {}).get('language')
+        if lang:
+            logger.info(f"🌐 Language: {lang.upper()}")
+            return lang.lower()
+    
+    for file_info in files:
+        filename = file_info.get('filename', '').lower()
+        if '_es_' in filename:
+            logger.info("🌐 Language: ES (from filename)")
+            return 'es'
+        elif '_en_' in filename:
+            logger.info("🌐 Language: EN (from filename)")
+            return 'en'
+    
+    logger.info("🌐 Language: EN (default)")
+    return 'en'
+
+def classify_file(filename: str) -> str:
+    """Classify file type"""
+    name_lower = filename.lower()
+    for file_type, patterns in FILE_TYPE_PATTERNS.items():
+        if any(pattern in name_lower for pattern in patterns):
+            return file_type
+    return 'OTHER'
+
+def valid_indicator_code(code: str) -> bool:
+    """Check if indicator code is valid"""
+    if not code or len(code.strip()) < MIN_CODE_LENGTH:
+        return False
+    
+    code_lower = code.lower().strip()
+    
+    # Special case check first
+    if 'codigo' in code_lower and 'variable' in code_lower:
+        return False
+    
+    return not any(pattern in code_lower for pattern in INVALID_CODES)
+
+def map_code(excel_code: str) -> str:
+    """Map Excel code to model code"""
+    return INDICATOR_CODE_MAPPING.get(excel_code, excel_code)
+
+def get_survey_name(event: Dict) -> str:
     """Extract survey name from event"""
     try:
         props = event.get("requestBody", {}).get("content", {}).get("application/json", {}).get("properties", [])
-        return next((p.get("value") for p in props if p.get("name") == "survey_name"), 
+        return next((p.get("value") for p in props if p.get("name") == "survey_name"),
                    "2024_survey_en_0010g00001lQzcfAAC-3551826")
     except:
         return "2024_survey_en_0010g00001lQzcfAAC-3551826"
-
-def get_agent_suggestions(event):
-    """Extract and parse agent suggestions from event"""
-    try:
-        props = event.get("requestBody", {}).get("content", {}).get("application/json", {}).get("properties", [])
-        
-        for prop in props:
-            if prop.get("name") == "agent_suggestions":
-                suggestions_raw = prop.get("value")
-                logger.info(f"Raw agent suggestions type: {type(suggestions_raw)}")
-                
-                if isinstance(suggestions_raw, str):
-                    logger.info(f"Raw string preview: {suggestions_raw[:200]}...")
-                    try:
-                        parsed = json.loads(suggestions_raw)
-                        logger.info(f"JSON parsed successfully: {len(parsed)} suggestions")
-                        return parsed
-                    except json.JSONDecodeError:
-                        logger.info("JSON parse failed, trying text parsing")
-                        return parse_suggestions_from_string(suggestions_raw)
-                elif isinstance(suggestions_raw, list):
-                    logger.info(f"List received: {len(suggestions_raw)} suggestions")
-                    return suggestions_raw
-                    
-        logger.warning("No agent_suggestions property found")
-        return []
-        
-    except Exception as e:
-        logger.error(f"Failed to parse agent suggestions: {e}")
-        return []
-
-def parse_suggestions_from_string(raw_string):
-    """Parse suggestions from various string formats"""
-    suggestions = []
-    
-    # Try JSON format first
-    json_pattern = r'\{[^{}]*\}'
-    json_matches = re.findall(json_pattern, raw_string)
-    
-    for match in json_matches:
-        try:
-            cleaned = match.replace("'", '"')
-            suggestion = json.loads(cleaned)
-            if 'indicator_code' in suggestion:
-                suggestions.append(suggestion)
-        except:
-            continue
-    
-    # Fallback to key-value parsing
-    if not suggestions:
-        suggestions = parse_key_value_format(raw_string)
-    
-    logger.info(f"Text parsing result: {len(suggestions)} suggestions")
-    return suggestions
-
-def parse_key_value_format(text):
-    """Parse key=value format suggestions"""
-    suggestions = []
-    parts = text.split('{')
-    
-    for part in parts[1:]:
-        suggestion = {}
-        pairs = part.split(',')
-        
-        for pair in pairs:
-            if '=' in pair:
-                key, value = pair.split('=', 1)
-                key = key.strip()
-                value = value.strip().strip('}').strip()
-                
-                if key == 'indicator_code':
-                    suggestion['indicator_code'] = value
-                elif key in ['template_question', 'match_question', 'code', 'dax', 'reasoning', 'confidence']:
-                    suggestion[key] = value
-                elif key == 'score':
-                    try:
-                        suggestion['score'] = float(value)
-                    except:
-                        suggestion['score'] = value
-        
-        if 'indicator_code' in suggestion:
-            suggestions.append(suggestion)
-    
-    logger.info(f"Structured parsing extracted {len(suggestions)} suggestions")
-    return suggestions
 
 # =============================================================================
 # FILE OPERATIONS
 # =============================================================================
 
-def classify_file_type(filename):
-    """Classify file by type based on naming patterns"""
-    name = filename.lower()
-    
-    file_types = {
-        'SDF': ['sdf', 'fed'],
-        'CURRENT_INDICATORS': ['current', 'dp', 'indicators'],
-        'INDICATORS_MODEL': ['indicators', 'model'],
-        'QUESTIONS_MODEL': ['questions', 'model'],
-        'LEYENDA': ['leyenda'],
-        'SYS': ['sys']
-    }
-    
-    for file_type, keywords in file_types.items():
-        if all(keyword in name for keyword in keywords):
-            return file_type
-    
-    return 'INDICATORS' if name.endswith('indicators.csv') else 'OTHER'
+def read_csv(bucket: str, key: str) -> List[Dict]:
+    """Read CSV from S3"""
+    return safe_exec(
+        lambda: list(csv.DictReader(StringIO(s3.get_object(Bucket=bucket, Key=key)['Body'].read().decode('utf-8')))),
+        default=[],
+        msg=f"Failed to read CSV {key}"
+    )
 
-def read_csv_from_s3(bucket, key):
-    """Read and parse CSV file from S3"""
-    try:
-        obj = s3.get_object(Bucket=bucket, Key=key)
-        content = obj['Body'].read().decode('utf-8')
-        return list(csv.DictReader(StringIO(content)))
-    except Exception as e:
-        logger.error(f"Failed to read {key}: {e}")
-        return []
-
-def find_survey_files(bucket, survey_name):
-    """Find all survey-related files using metadata and fallback search"""
+def find_files(bucket: str, survey_name: str) -> List[Dict]:
+    """Find survey files"""
     try:
         response = s3.list_objects_v2(Bucket=bucket, Prefix='documents/')
         contents = response.get('Contents', [])
@@ -182,606 +168,1082 @@ def find_survey_files(bucket, survey_name):
         logger.error(f"S3 list error: {e}")
         return []
     
-    survey_files = []
+    files = []
     
-    # Primary search: metadata files
+    # Find files with metadata first
     for obj in contents:
-        if obj['Key'].endswith('.metadata.json'):
-            try:
-                metadata_obj = s3.get_object(Bucket=bucket, Key=obj['Key'])
-                metadata = json.loads(metadata_obj['Body'].read().decode('utf-8'))
-                source_excel = metadata.get('metadataAttributes', {}).get('source_excel_file', '')
-                
-                if survey_name in source_excel or survey_name in obj['Key']:
-                    csv_key = obj['Key'].replace('.metadata.json', '')
-                    try:
-                        s3.head_object(Bucket=bucket, Key=csv_key)
-                        survey_files.append({
-                            'csv_key': csv_key, 
-                            'filename': csv_key.split('/')[-1],
-                            'metadata': metadata.get('metadataAttributes', {}),
-                            'file_type': classify_file_type(csv_key.split('/')[-1])
-                        })
-                    except: 
-                        continue
-            except: 
-                continue
+        if obj['Key'].endswith('.metadata.json') and survey_name in obj['Key']:
+            file_info = safe_exec(
+                lambda: process_metadata(bucket, obj, survey_name),
+                default=None
+            )
+            if file_info:
+                files.append(file_info)
     
-    # Fallback search: direct filename matching
-    if not survey_files:
+    # Fallback to find CSV files if no metadata found
+    if not files:
         for obj in contents:
             if obj['Key'].endswith('.csv') and survey_name in obj['Key']:
-                survey_files.append({
-                    'csv_key': obj['Key'], 
-                    'filename': obj['Key'].split('/')[-1], 
+                files.append({
+                    'csv_key': obj['Key'],
+                    'filename': obj['Key'].split('/')[-1],
                     'metadata': {},
-                    'file_type': classify_file_type(obj['Key'].split('/')[-1])
+                    'file_type': classify_file(obj['Key'].split('/')[-1])
                 })
     
-    logger.info(f"Found {len(survey_files)} files")
-    return survey_files
+    logger.info(f"📁 Found {len(files)} survey files")
+    return files
+
+def process_metadata(bucket: str, obj: Dict, survey_name: str) -> Optional[Dict]:
+    """Process metadata file"""
+    metadata_obj = s3.get_object(Bucket=bucket, Key=obj['Key'])
+    metadata = json.loads(metadata_obj['Body'].read().decode('utf-8'))
+    csv_key = obj['Key'].replace('.metadata.json', '')
+    
+    s3.head_object(Bucket=bucket, Key=csv_key)
+    return {
+        'csv_key': csv_key,
+        'filename': csv_key.split('/')[-1],
+        'metadata': metadata.get('metadataAttributes', {}),
+        'file_type': classify_file(csv_key.split('/')[-1])
+    }
+
+def find_excel(bucket: str, survey_name: str) -> Optional[str]:
+    """Find Excel file"""
+    excel_key = f"documents/general-data-source/acra/{survey_name}.xlsx"
+    
+    if safe_exec(lambda: s3.head_object(Bucket=bucket, Key=excel_key)):
+        return excel_key
+    
+    # Search partial matches
+    base_name = "_".join(survey_name.split('_')[:3])
+    response = safe_exec(
+        lambda: s3.list_objects_v2(Bucket=bucket, Prefix="documents/general-data-source/acra/"),
+        default={'Contents': []}
+    )
+    
+    for obj in response.get('Contents', []):
+        if obj['Key'].endswith('.xlsx') and base_name in obj['Key']:
+            return obj['Key']
+    
+    return None
 
 # =============================================================================
-# DATA EXTRACTION
+# DATA EXTRACTION (FIXED WITH COMPREHENSIVE PATTERNS)
 # =============================================================================
 
-def get_field_value(row, field_names):
-    """Get field value from row"""
-    field_list = field_names if isinstance(field_names, list) else [field_names]
-    for field in field_list:
-        if field in row and row[field] and str(row[field]).strip():
-            return str(row[field]).strip()
-    return ''
-
-def is_climate_indicator(text):
-    """Check if text contains climate indicator keywords"""
-    return any(climate_type in text.lower() for climate_type in CLIMATE_TYPES) if text else False
-
-def extract_climate_questions(files, bucket):
-    """Extract questions mapped to climate variables from SDF files"""
-    sdf_files = [f for f in files if f['file_type'] == 'SDF']
-    if not sdf_files: 
-        return []
-    
-    rows = read_csv_from_s3(bucket, sdf_files[0]['csv_key'])
-    questions = []
-    
-    # Find variable columns
-    variable_columns = []
-    if rows:
-        headers = list(rows[0].keys())
-        variable_columns = [h for h in headers if h and ('variable' in h.lower())]
-    
-    # Extract questions with climate variables
-    for i, row in enumerate(rows):
-        climate_vars = []
-        
-        # Check numbered variable columns (1-5)
-        for col_num in range(1, 6):
-            variable = row.get(f'Variable {col_num}', '').strip()
-            if variable and is_climate_indicator(variable):
-                climate_vars.append(variable)
-        
-        # Check other variable columns
-        for col_name in variable_columns:
-            variable = row.get(col_name, '').strip()
-            if variable and is_climate_indicator(variable) and variable not in climate_vars:
-                climate_vars.append(variable)
-        
-        if climate_vars:
-            questions.append({
-                'code': get_field_value(row, ['Code*', 'code']) or f"ROW_{i}",
-                'text': get_field_value(row, ['Text of the question*', 'text']),
-                'dax_name': get_field_value(row, ['DAX Name', 'dax_name']),
-                'variables': climate_vars
-            })
-    
-    logger.info(f"Extracted {len(questions)} climate questions")
-    return questions
-
-def extract_all_sdf_questions(files, bucket):
-    """Extract all SDF questions for agent analysis"""
-    sdf_files = [f for f in files if f['file_type'] == 'SDF']
-    if not sdf_files: 
-        return []
-    
-    rows = read_csv_from_s3(bucket, sdf_files[0]['csv_key'])
-    all_questions = []
-    
-    for i, row in enumerate(rows):
-        question_text = get_field_value(row, ['Text of the question*', 'text'])
-        code = get_field_value(row, ['Code*', 'code']) or f"ROW_{i}"
-        dax_name = get_field_value(row, ['DAX Name', 'dax_name'])
-        
-        if question_text and dax_name:
-            all_questions.append({
-                'code': code,
-                'text': question_text,
-                'dax_name': dax_name
-            })
-    
-    logger.info(f"Extracted {len(all_questions)} total SDF questions")
-    return all_questions
-
-def extract_indicator_templates(files, bucket):
-    """Extract indicator templates from model files"""
+def extract_requirements(files: List[Dict], bucket: str) -> Tuple[Dict, Dict]:
+    """Extract model requirements and result columns - FIXED VERSION with comprehensive patterns"""
     model_files = [f for f in files if f['file_type'] == 'INDICATORS_MODEL']
-    if not model_files: 
-        return []
+    if not model_files:
+        logger.warning("No INDICATORS_MODEL file found")
+        return {}, {}
     
-    rows = read_csv_from_s3(bucket, model_files[0]['csv_key'])
-    templates = []
+    language = detect_language(files)
+    rows = read_csv(bucket, model_files[0]['csv_key'])
+    requirements = {}
+    result_data = {}
     
     for row in rows:
-        indicator_code = get_field_value(row, ['indicator_code', 'Variable code'])
-        if not indicator_code or indicator_code == '----': 
+        if language == 'es':
+            code = get_field(row, ['Codigo Variable', 'indicator_code'])
+            questions_text = get_field(row, ['Ejemplo de preguntas por usar', 'Questions to use'])
+            result_0 = get_field(row, ['No es sensible: 0 (0%)', 'Resultado 0 (0%)', 'No tiene capacidad: 0 (0%)', 'Nivel 1'])
+            result_50 = get_field(row, ['Es sensible: 0.5 (50%)', 'Resultado 0.5 (50%)', 'Se puede adaptar: 0.5 (50%)', 'Nivel 2'])
+            result_100 = get_field(row, ['Es MUY sensible: 1 (100%)', 'Resultado 1 (100%)', 'Se adapta MUY bien: 1 (100%)', 'Nivel 3'])
+        else:
+            code = get_field(row, ['indicator_code', 'Variable code', 'Codigo Variable'])
+            questions_text = get_field(row, ['Questions to use', 'questions_to_use', 'Ejemplo de preguntas por usar'])
+            result_0 = get_field(row, [
+                'Not sensitive: 0 (0%)', 'No capacity: 0 (0%)', 'Level 1', 'Result 0 (0%)',
+                'resultado 0 (0%)', 'Resultado 0 (0%)', 'No es sensible: 0 (0%)', 
+                'No tiene capacidad: 0 (0%)', 'Nivel 1', 'Not sensitive', 'No capacity'
+            ])
+            result_50 = get_field(row, [
+                'Sensitive: 0.5 (50%)', 'Can adapt: 0.5 (50%)', 'Level 2', 'Result 0.5 (50%)',
+                'Result 50%', 'resultado 0.5 (50%)', 'resultado 0,5 (50%)', 'Resultado 0.5 (50%)',
+                'Es sensible: 0.5 (50%)', 'Se puede adaptar: 0.5 (50%)', 'Nivel 2',
+                'Sensitive', 'Can adapt'
+            ])
+            result_100 = get_field(row, [
+                'VERY sensitive: 1 (100%)', 'Adapts VERY well: 1 (100%)', 'Level 3',
+                'Very sensitive: 1 (100%)', 'Adapts very well: 1 (100%)', 
+                'Result 1 (100%)', 'Result 100%', 'resultado 1 (100%)', 'Resultado 1 (100%)',
+                'Es MUY sensible: 1 (100%)', 'Se adapta MUY bien: 1 (100%)', 'Nivel 3',
+                'Very sensitive', 'Adapts very well', 'VERY sensitive', 'Adapts VERY well',
+                'Level 3', 'Nivel 3'
+            ])
+        
+        if not code or code == '----':
             continue
         
-        # Determine indicator type
-        indicator_raw = get_field_value(row, ['INDICATOR', 'Indicator']).upper()
-        type_mapping = {
-            'SENSITIVITY': 'sensitivity', 
-            'ADAPTATION': 'adaptation', 
-            'EXPOSURE': 'exposure', 
-            'GENERIC': 'generic'
-        }
-        indicator_type = type_mapping.get(indicator_raw)
+        # Extract questions
+        if questions_text:
+            requirements[code] = parse_questions(questions_text)
         
-        if not indicator_type:
-            if indicator_code.lower().startswith('gen_'):
-                indicator_type = 'generic'
-            else:
-                indicator_type = next((t for t in CLIMATE_TYPES if t in indicator_code.lower()), 'unknown')
-        
-        # Parse expected questions
-        expected_questions_raw = get_field_value(row, ['Questions to use', 'questions_to_use', 'SDF Questions List'])
-        expected_questions = []
-        if expected_questions_raw:
-            expected_questions = [q.strip() for q in expected_questions_raw.replace('\n', ',').split(',') if q.strip()]
-        
-        templates.append({
-            'indicator_code': indicator_code,
-            'indicator_type': indicator_type,
-            'variable': get_field_value(row, ['Variable']),
-            'abbreviation': get_field_value(row, ['Abbreviation']),
-            'context': get_field_value(row, ['Context', 'Domain (context)']),
-            'expected_questions': expected_questions,
-            'result_0': get_field_value(row, ['Not sensitive: 0 (0%)', 'result 0 (0%)', 'Level 1']),
-            'result_50': get_field_value(row, ['Sensitive: 0.5 (50%)', 'result 0.5 (50%)', 'Level 2']),
-            'result_100': get_field_value(row, ['Very sensitive: 1 (100%)', 'result 1 (100%)', 'Level 3']),
-            'weight_1': get_field_value(row, ['weight EXP 1', 'weight exposure 1', 'Weight EXP 1']),
-            'weight_2': get_field_value(row, ['weight EXP 2', 'weight exposure 2', 'Weight EXP 2']),
-            'weight_3': get_field_value(row, ['weight EXP 3', 'weight exposure 3', 'Weight EXP 3']),
-            'formula': get_field_value(row, ['Formula', 'formula'])
-        })
+        # Extract result columns
+        if result_0 or result_50 or result_100:
+            result_data[code] = {
+                'result_0': result_0,
+                'result_50': result_50,
+                'result_100': result_100
+            }
+            if language == 'en' and result_100:
+                logger.info(f"🔍 FOUND result_100 for {code}: '{result_100}'")
+            elif language == 'en' and not result_100:
+                available_headers = [k for k in row.keys() if 'result' in k.lower() or '100' in str(k) or 'level' in k.lower() or 'sensitive' in k.lower()]
+                logger.info(f"🔍 Available result headers for {code}: {available_headers}")
     
-    logger.info(f"Extracted {len(templates)} templates")
-    return templates
+    logger.info(f"✅ Extracted {len(requirements)} model requirements, {len(result_data)} result columns")
+    return requirements, result_data
 
-def extract_existing_indicators(bucket, survey_name):
-    """Extract existing indicators from Excel file"""
-    excel_key = find_excel_file(bucket, survey_name)
+def parse_questions(text: str) -> List[Dict]:
+    """Parse model questions"""
+    parts = [q.strip() for q in text.split(',') if q.strip()]
+    questions = []
+    
+    for part in parts:
+        if ' OR ' in part.upper() or ' or ' in part:
+            options = [opt.strip() for opt in re.split(r'\s+OR\s+|\s+or\s+', part, flags=re.IGNORECASE) if opt.strip()]
+            questions.append({
+                'type': 'either_or',
+                'options': options,
+                'requirement': f"One of: {', '.join(options)}"
+            })
+        else:
+            questions.append({
+                'type': 'single',
+                'dax_name': part.strip(),
+                'requirement': part.strip()
+            })
+    
+    return questions
+
+def extract_sdf_questions(files: List[Dict], bucket: str) -> List[Dict]:
+    """Extract SDF questions"""
+    sdf_files = [f for f in files if f['file_type'] == 'SDF']
+    if not sdf_files:
+        return []
+    
+    language = detect_language(files)
+    rows = read_csv(bucket, sdf_files[0]['csv_key'])
+    questions = []
+    
+    for i, row in enumerate(rows):
+        # Language-specific extraction 
+        if language == 'es':
+            text = get_field(row, ['Texto de la Pregunta *', 'text'])
+            code = get_field(row, ['Codigo *', 'codigo', 'code']) or f"ROW_{i}"
+            dax_name = get_field(row, ['nombre DAX', 'dax_name'])
+        else:
+            text = get_field(row, ['Text of the question*', 'text', 'Texto de la Pregunta *'])
+            code = get_field(row, ['Code*', 'code', 'Codigo *', 'codigo']) or f"ROW_{i}"
+            dax_name = get_field(row, ['DAX Name', 'dax_name', 'nombre DAX'])
+        
+        if text and dax_name:
+            # Get variable mappings
+            mappings = [
+                row.get(f'Variable {var_num}', '').strip() 
+                for var_num in range(1, 6) 
+                if row.get(f'Variable {var_num}', '').strip()
+            ]
+            
+            questions.append({
+                'code': code,
+                'text': text,
+                'dax_name': dax_name,
+                'variable_mappings': mappings
+            })
+    
+    logger.info(f"✅ Extracted {len(questions)} SDF questions")
+    return questions
+
+def extract_indicators(bucket: str, survey_name: str) -> List[Dict]:
+    """Extract existing indicators from Excel"""
+    excel_key = find_excel(bucket, survey_name)
     if not excel_key:
         raise ValueError(f"Excel file not found: {survey_name}")
     
     excel_obj = s3.get_object(Bucket=bucket, Key=excel_key)
     workbook = load_workbook(BytesIO(excel_obj['Body'].read()))
     
-    sheet = next((workbook[name] for name in workbook.sheetnames 
-                 if name.strip().upper() == 'INDICATORS'), None)
-    if not sheet:
-        raise ValueError("INDICATORS sheet not found")
-    
-    existing_structure = []
+    sheet = find_sheet(workbook)
     headers = [cell.value for cell in sheet[1]]
+    indicators = []
     
     for row_idx in range(2, sheet.max_row + 1):
-        row_data = {}
-        for col_idx, header in enumerate(headers, 1):
-            if header:
-                cell_value = sheet.cell(row=row_idx, column=col_idx).value
-                row_data[header.strip().lower()] = cell_value if cell_value is not None else ''
-        
-        if row_data.get('indicator_code'):
-            existing_structure.append(row_data)
+        row_data = build_row(sheet, row_idx, headers)
+        if row_data:
+            indicators.append(row_data)
     
-    logger.info(f"Found {len(existing_structure)} existing indicators")
-    return existing_structure
+    logger.info(f"✅ Found {len(indicators)} valid indicators")
+    return indicators
 
-def find_excel_file(bucket, survey_name):
-    excel_key = f"documents/general-data-source/acra/{survey_name}.xlsx"
-    try:
-        s3.head_object(Bucket=bucket, Key=excel_key)
-        return excel_key
-    except:
-        base_name = "_".join(survey_name.split('_')[:3])
-        response = s3.list_objects_v2(Bucket=bucket, Prefix="documents/general-data-source/acra/")
-        
-        for obj in response.get('Contents', []):
-            if obj['Key'].endswith('.xlsx') and base_name in obj['Key']:
-                return obj['Key']
-        return None
+def find_sheet(workbook):
+    """Find indicators sheet"""
+    for name in ['INDICADORES', 'Indicadores', 'INDICATORS', 'Indicators']:
+        if name in workbook.sheetnames:
+            logger.info(f"📊 Using Excel sheet: {name}")
+            return workbook[name]
+    raise ValueError("INDICATORS sheet not found")
 
-# =============================================================================
-# AGENT DATA PREPARATION
-# =============================================================================
-
-def calculate_priority_score(status, template_questions, mapped_questions, indicator_code):
-    """Calculate priority score for agent processing"""
-    if status == 'MISSING' and template_questions:
-        priority_score = 10
-        reason = "No current mappings but has template questions"
-    elif status == 'MATCH' and template_questions and len(mapped_questions) < len(template_questions):
-        priority_score = 8
-        reason = "Has some mappings but template expects more"
-    elif template_questions and not mapped_questions:
-        priority_score = 7
-        reason = "Has template expectations but no current mappings"
-    elif status == 'MATCH' and template_questions and len(template_questions) > 2:
-        priority_score = 5
-        reason = "Has mappings but could benefit from additional suggestions"
-    else:
-        priority_score = 1
-        reason = "Low priority"
+def build_row(sheet, row_idx: int, headers: List) -> Optional[Dict]:
+    """Build row data from Excel with comprehensive mapping"""
+    data = {}
     
-    # Boost for key climate indicators
-    if any(key in indicator_code.upper() for key in KEY_CLIMATE_INDICATORS):
-        priority_score += 2
-        reason += " (Key climate indicator)"
-    
-    return priority_score, reason
-
-def prepare_agent_data(climate_questions, templates, existing_structure, all_sdf_questions):
-    """Prepare structured data for agent analysis"""
-    question_mappings = create_question_mappings(climate_questions)
-    template_lookup = {t['indicator_code']: t for t in templates}
-    
-    indicators_for_agent = []
-    mapped_questions_list = []
-    
-    for question in climate_questions:
-        mapped_questions_list.append(question['dax_name'])
-    
-    for existing in existing_structure:
-        indicator_code = existing.get('indicator_code', '')
-        template = template_lookup.get(indicator_code, {})
-        
-        mapped_questions = question_mappings.get(indicator_code, [])
-        if not mapped_questions:
-            mapped_questions = find_partial_matches(indicator_code, question_mappings)
-        
-        indicator_type = existing.get('indicator', '').lower()
-        status = determine_indicator_status(mapped_questions, indicator_type)
-        
-        template_questions = template.get('expected_questions', [])
-        priority_score, reason = calculate_priority_score(status, template_questions, mapped_questions, indicator_code)
-        
-        current_sdf_list = existing.get('sdf questions list', '').split(', ') if existing.get('sdf questions list') else []
-        current_sdf_list = [item.strip() for item in current_sdf_list if item.strip()]
-        current_dax_names = [q['dax_name'] for q in mapped_questions] + current_sdf_list
+    # Store ALL fields with result column mapping
+    for col_idx, header in enumerate(headers, 1):
+        if header:
+            value = sheet.cell(row=row_idx, column=col_idx).value
+            original_header = str(header).strip()
+            lower_header = original_header.lower()
             
-        indicators_for_agent.append({
-            'indicator_code': indicator_code,
-            'indicator_type': indicator_type,
-            'template_questions': template_questions,
-            'current_mappings': current_sdf_list,
-            'current_dax_names': current_dax_names,
-            'variable': existing.get('variable', '') or template.get('variable', ''),
-            'context': existing.get('domain (context)', '') or template.get('context', ''),
-            'status': status,
-            'priority_score': priority_score,
-            'inclusion_reason': reason
-        })
+            # Store under multiple formats
+            data[original_header] = value if value is not None else ''
+            data[lower_header] = value if value is not None else ''
+            
+            # Result column mapping
+            if any(pattern in lower_header for pattern in [
+                'result 0 (0%)', 'not sensitive: 0 (0%)', 'no capacity: 0 (0%)', 'level 1',
+                'resultado 0 (0%)', 'no es sensible', 'no tiene capacidad', 'nivel 1'
+            ]):
+                data['result_0'] = value if value is not None else ''
+            elif any(pattern in lower_header for pattern in [
+                'result 0.5 (50%)', 'result 0,5 (50%)', 'sensitive: 0.5 (50%)', 'can adapt: 0.5 (50%)', 'level 2',
+                'resultado 0.5 (50%)', 'resultado 0,5 (50%)', 'es sensible', 'se puede adaptar', 'nivel 2'
+            ]):
+                data['result_50'] = value if value is not None else ''
+            elif any(pattern in lower_header for pattern in [
+                'result 1 (100%)', 'very sensitive: 1 (100%)', 'adapts very well: 1 (100%)', 'level 3',
+                'resultado 1 (100%)', 'muy sensible', 'adapta muy bien', 'nivel 3'
+            ]):
+                data['result_100'] = value if value is not None else ''
+            
+            # Weight columns
+            elif 'peso exposición 1' in lower_header or 'weight exposure 1' in lower_header:
+                data['weight_1'] = value if value is not None else ''
+            elif 'peso exposición 2' in lower_header or 'weight exposure 2' in lower_header:
+                data['weight_2'] = value if value is not None else ''
+            elif 'peso exposición 3' in lower_header or 'weight exposure 3' in lower_header:
+                data['weight_3'] = value if value is not None else ''
     
-    indicators_for_agent.sort(key=lambda x: x['priority_score'], reverse=True)
+    # Validate indicator code
+    excel_code = get_field(data, FIELD_PATTERNS['indicator_code'])
     
-    logger.info(f"Prepared {len(indicators_for_agent)} indicators for agent")
+    if not excel_code or not valid_indicator_code(excel_code):
+        return None
     
-    return {
-        'indicators_needing_suggestions': indicators_for_agent,
-        'sdf_questions_for_analysis': all_sdf_questions,
-        'mapped_questions_to_exclude': mapped_questions_list,
-        'approach': 'agent_sdf_analysis'
-    }
+    model_code = map_code(excel_code)
+    data['excel_indicator_code'] = excel_code
+    data['indicator_code'] = model_code
+    
+    return data
 
-def create_question_mappings(climate_questions):
-    """Create mappings from climate questions"""
-    question_mappings = {}
-    for question in climate_questions:
-        for variable in question['variables']:
-            if variable not in question_mappings:
-                question_mappings[variable] = []
-            question_mappings[variable].append({
-                'dax_name': question['dax_name'],
-                'text': question['text'],
-                'code': question['code']
-            })
-    return question_mappings
+# =============================================================================
+# AGENT PROCESSING (ROBUST FROM OLD VERSION)
+# =============================================================================
 
-def find_partial_matches(indicator_code, question_mappings):
-    """Find partial matches for indicator code"""
-    for mapped_var, questions_list in question_mappings.items():
-        if (indicator_code.lower() in mapped_var.lower() or 
-            mapped_var.lower() in indicator_code.lower() or
-            any(word in mapped_var.lower() for word in indicator_code.lower().split() if len(word) > 3)):
-            return questions_list
+def get_agent_suggestions(event: Dict) -> List[Dict]:
+    """Get agent suggestions from event"""
+    return safe_exec(
+        lambda: extract_suggestions(event),
+        default=[],
+        msg="Failed to parse agent suggestions"
+    )
+
+def extract_suggestions(event: Dict) -> List[Dict]:
+    """Extract suggestions from event"""
+    props = event.get("requestBody", {}).get("content", {}).get("application/json", {}).get("properties", [])
+    
+    for prop in props:
+        if prop.get("name") == "agent_suggestions":
+            raw_data = prop.get("value")
+            logger.info(f"🤖 Processing agent suggestions")
+            return parse_suggestions(raw_data)
+    
     return []
 
-def determine_indicator_status(mapped_questions, indicator_type):
-    """Determine indicator processing status"""
-    if mapped_questions:
-        return 'MATCH'
-    elif indicator_type == 'generic':
-        return 'CALCULATED'
-    elif indicator_type == 'exposure':
-        return 'EXTERNAL'
-    else:
-        return 'MISSING'
+def parse_suggestions(raw_data) -> List[Dict]:
+    """Parse agent suggestions"""
+    if isinstance(raw_data, list):
+        return [normalize_suggestion(item) for item in raw_data if valid_suggestion(item)]
+    
+    if isinstance(raw_data, dict) and valid_suggestion(raw_data):
+        return [normalize_suggestion(raw_data)]
+    
+    if not isinstance(raw_data, str):
+        logger.warning("Unsupported agent data type")
+        return []
+    
+    # Try JSON parsing
+    try:
+        parsed = json.loads(raw_data)
+        if isinstance(parsed, list):
+            suggestions = [normalize_suggestion(item) for item in parsed if valid_suggestion(item)]
+            logger.info(f"🤖 Parsed {len(suggestions)} agent suggestions")
+            return suggestions
+        elif isinstance(parsed, dict) and valid_suggestion(parsed):
+            return [normalize_suggestion(parsed)]
+    except json.JSONDecodeError:
+        pass
+    
+    # JavaScript object parsing 
+    return parse_js_objects(raw_data)
+
+def parse_js_objects(raw_data: str) -> List[Dict]:
+    """Parse JavaScript object notation"""
+    content = raw_data.strip()
+    
+    # Remove outer array brackets if present
+    if content.startswith('[') and content.endswith(']'):
+        content = content[1:-1]
+    
+    suggestions = []
+    
+    # Split by }, { to separate objects
+    objects = []
+    current_obj = ""
+    brace_count = 0
+    
+    for char in content:
+        current_obj += char
+        if char == '{':
+            brace_count += 1
+        elif char == '}':
+            brace_count -= 1
+            if brace_count == 0:
+                objects.append(current_obj.strip())
+                current_obj = ""
+    
+    # Add remaining content
+    if current_obj.strip():
+        objects.append(current_obj.strip())
+    
+    for i, obj_str in enumerate(objects):
+        try:
+            suggestion = parse_single_js_object(obj_str)
+            if suggestion and valid_suggestion(suggestion):
+                suggestions.append(normalize_suggestion(suggestion))
+        except Exception as e:
+            logger.error(f"Error parsing agent object {i+1}: {e}")
+            continue
+    
+    logger.info(f"🤖 Successfully parsed {len(suggestions)} agent suggestions")
+    return suggestions
+
+def parse_single_js_object(obj_str: str) -> Dict:
+    """Parse single JavaScript object"""
+    suggestion = {}
+    
+    try:
+        # Clean up
+        content = obj_str.strip()
+        if content.startswith(','):
+            content = content[1:].strip()
+        if not content.startswith('{'):
+            content = '{' + content
+        if not content.endswith('}'):
+            content = content + '}'
+        
+        # Remove braces
+        content = content[1:-1].strip()
+        
+        # Parse key=value pairs
+        pairs = []
+        current_pair = ""
+        paren_count = 0
+        quote_count = 0
+        in_value = False
+        
+        i = 0
+        while i < len(content):
+            char = content[i]
+            
+            if char == '"':
+                quote_count += 1
+            elif char == '=' and not in_value and quote_count % 2 == 0:
+                in_value = True
+                current_pair += char
+            elif char == ',' and paren_count == 0 and quote_count % 2 == 0 and in_value:
+                pairs.append(current_pair.strip())
+                current_pair = ""
+                in_value = False
+            else:
+                current_pair += char
+                if char == '(':
+                    paren_count += 1
+                elif char == ')':
+                    paren_count -= 1
+            
+            i += 1
+        
+        # Add last pair
+        if current_pair.strip():
+            pairs.append(current_pair.strip())
+        
+        # Parse each key=value pair
+        for pair in pairs:
+            if '=' not in pair:
+                continue
+                
+            key, value = pair.split('=', 1)
+            key = key.strip()
+            value = value.strip().strip('"').strip("'")
+            
+            suggestion[key] = value
+        
+        return suggestion
+        
+    except Exception as e:
+        logger.error(f"Error parsing single JS object: {e}")
+        return {}
+
+def valid_suggestion(suggestion: Dict) -> bool:
+    """Check if suggestion is valid"""
+    if not isinstance(suggestion, dict):
+        return False
+    
+    has_indicator = bool(suggestion.get('indicator_code'))
+    has_requirement = bool(suggestion.get('missing_requirement') or suggestion.get('model_requirement'))
+    has_match = bool(suggestion.get('sdf_match') or suggestion.get('dax'))
+    
+    return has_indicator and (has_requirement or has_match)
+
+def normalize_suggestion(suggestion: Dict) -> Dict:
+    """Normalize suggestion"""
+    normalized = {}
+    
+    # Core fields
+    if suggestion.get('indicator_code'):
+        normalized['indicator_code'] = str(suggestion['indicator_code']).strip()
+    
+    # Missing requirement mapping
+    missing_req = (suggestion.get('missing_requirement') or
+                  suggestion.get('model_requirement') or 
+                  suggestion.get('missing_model_requirement') or '')
+    if missing_req:
+        normalized['missing_requirement'] = str(missing_req).strip()
+    
+    # SDF match mapping
+    sdf_match = (suggestion.get('sdf_match') or
+                suggestion.get('dax') or 
+                suggestion.get('suggested_sdf') or 
+                suggestion.get('sdf_question') or '')
+    if sdf_match:
+        normalized['sdf_match'] = str(sdf_match).strip()
+    
+    # Action and metadata
+    normalized['action'] = str(suggestion.get('action', 'ADD')).strip().upper()
+    normalized['reasoning'] = str(suggestion.get('reasoning', '')).strip()
+    
+    try:
+        normalized['score'] = float(suggestion.get('score', 0.5))
+    except (ValueError, TypeError):
+        normalized['score'] = 0.5
+    
+    return normalized
 
 # =============================================================================
-# AGENT SUGGESTIONS INTEGRATION
+# COMPLIANCE ANALYSIS
 # =============================================================================
 
-def integrate_agent_suggestions(climate_questions, templates, existing_structure, agent_suggestions):
-    """Integrate agent suggestions into indicator structure"""
-    logger.info(f"Integrating {len(agent_suggestions)} agent suggestions")
+def analyze_compliance(requirements: Dict, sdf_questions: List[Dict]) -> Dict:
+    """Analyze compliance between requirements and SDF"""
+    sdf_lookup = {q.get('dax_name', '').lower(): q 
+                 for q in sdf_questions if q.get('dax_name')}
     
-    # Log first few suggestions
-    for i, suggestion in enumerate(agent_suggestions[:3]):
-        logger.info(f"Suggestion {i+1}: {suggestion}")
+    analysis = {}
     
-    question_mappings = create_question_mappings(climate_questions)
-    template_lookup = {t['indicator_code']: t for t in templates}
-    agent_suggestions_lookup = create_agent_suggestions_lookup(agent_suggestions)
+    for code, reqs in requirements.items():
+        analysis[code] = check_indicator(code, reqs, sdf_lookup)
     
-    enhanced_indicators = []
-    
-    for existing in existing_structure:
-        indicator_code = existing.get('indicator_code', '')
-        template = template_lookup.get(indicator_code, {})
-        
-        enhanced = build_indicator_structure(existing, template, indicator_code, question_mappings)
-        
-        suggestions_for_indicator = agent_suggestions_lookup.get(indicator_code, [])
-        logger.info(f"Building notes for {indicator_code}: {len(suggestions_for_indicator)} suggestions")
-        enhanced['notes'] = build_indicator_notes(enhanced, template, suggestions_for_indicator)
-        
-        enhanced_indicators.append(enhanced)
-    
-    logger.info(f"Integration complete")
-    return enhanced_indicators
+    logger.info(f"✅ Compliance analysis completed for {len(analysis)} indicators")
+    return analysis
 
-def create_agent_suggestions_lookup(agent_suggestions):
-    """Create lookup dictionary for agent suggestions by indicator code"""
-    agent_suggestions_lookup = {}
+def check_indicator(code: str, reqs: List[Dict], sdf_lookup: Dict) -> Dict:
+    """Check compliance for single indicator"""
+    matches = []
+    missing = []
+    met_count = 0
     
-    logger.info(f"Creating lookup for {len(agent_suggestions)} suggestions")
+    for req in reqs:
+        if check_requirement(req, sdf_lookup, matches, missing):
+            met_count += 1
     
-    for i, suggestion in enumerate(agent_suggestions):
-        indicator_code = suggestion.get('indicator_code', '')
-        logger.info(f"Suggestion {i+1} indicator_code: '{indicator_code}'")
-        
-        if indicator_code not in agent_suggestions_lookup:
-            agent_suggestions_lookup[indicator_code] = []
-        agent_suggestions_lookup[indicator_code].append(suggestion)
+    total = len(reqs)
+    score = met_count / total if total > 0 else 0
     
-    logger.info(f"Lookup created with keys: {list(agent_suggestions_lookup.keys())}")
-    return agent_suggestions_lookup
-
-def build_indicator_structure(existing, template, indicator_code, question_mappings):
-    """Build enhanced indicator structure"""
-    mapped_questions = question_mappings.get(indicator_code, [])
-    if not mapped_questions:
-        mapped_questions = find_partial_matches(indicator_code, question_mappings)
-    
-    indicator_type = existing.get('indicator', '').lower()
-    
-    enhanced = {
-        'indicator_type': indicator_type,
-        'indicator_code': indicator_code,
-        'variable': existing.get('variable', '') or template.get('variable', ''),
-        'abbreviation': existing.get('abbreviation', '') or template.get('abbreviation', ''),
-        'context': existing.get('domain (context)', '') or template.get('context', ''),
-        'existing_formula': existing.get('formula\nno edit', '') or existing.get('formula\r\nno edit', ''),
-        'weight_1': existing.get('weight exposure 1', '') or template.get('weight_1', ''),
-        'weight_2': existing.get('weight exposure 2', '') or template.get('weight_2', ''),
-        'weight_3': existing.get('weight exposure 3', '') or template.get('weight_3', ''),
-        'status': determine_indicator_status(mapped_questions, indicator_type)
+    return {
+        'indicator_code': code,
+        'model_requirements': reqs,
+        'exact_matches': matches,
+        'missing_requirements': missing,
+        'compliance_score': score,
+        'status': get_status(score)
     }
+
+def check_requirement(req: Dict, sdf_lookup: Dict, matches: List, missing: List) -> bool:
+    """Check single requirement"""
+    if req['type'] == 'single':
+        dax_name = req['dax_name']
+        if dax_name.lower() in sdf_lookup:
+            matches.append({
+                'model_requirement': dax_name,
+                'sdf_question': sdf_lookup[dax_name.lower()],
+                'status': '✅ EXACT MATCH'
+            })
+            return True
+        else:
+            missing.append({
+                'model_requirement': dax_name,
+                'requirement_text': req['requirement'],
+                'status': '❓ MISSING'
+            })
+            return False
     
-    # Set result values
-    result_fields = [
-        ('result_0', ['result 0 (0%)', 'level 1', 'not sensitive: 0 (0%)']),
-        ('result_50', ['result 0.5 (50%)', 'level 2', 'sensitive: 0.5 (50%)']),
-        ('result_100', ['result 1 (100%)', 'level 3', 'very sensitive: 1 (100%)'])
-    ]
+    elif req['type'] == 'either_or':
+        for option in req['options']:
+            if option.lower() in sdf_lookup:
+                matches.append({
+                    'model_requirement': req['requirement'],
+                    'sdf_question': sdf_lookup[option.lower()],
+                    'status': f'✅ EITHER/OR MET ({option})'
+                })
+                return True
+        
+        missing.append({
+            'model_requirement': req['requirement'],
+            'requirement_text': req['requirement'],
+            'status': '❓ EITHER/OR MISSING'
+        })
+        return False
     
-    for result_field, existing_keys in result_fields:
-        existing_value = next((existing[key] for key in existing_keys if existing.get(key)), '')
-        template_value = template.get(result_field, '')
-        enhanced[result_field] = existing_value or template_value
-    
-    # Set SDF questions
-    if mapped_questions:
-        sdf_dax_names = [q['dax_name'] for q in mapped_questions]
-        enhanced['sdf_questions_list'] = ', '.join(sdf_dax_names)
+    return False
+
+def get_status(score: float) -> str:
+    """Get compliance status"""
+    if score == 1.0:
+        return 'FULLY_COMPLIANT'
+    elif score > 0:
+        return 'PARTIALLY_COMPLIANT'
     else:
-        enhanced['sdf_questions_list'] = existing.get('sdf questions list', '')
+        return 'NON_COMPLIANT'
+
+def generate_summary(analysis: Dict) -> Dict:
+    """Generate compliance summary"""
+    total = len(analysis)
+    counts = {'FULLY_COMPLIANT': 0, 'PARTIALLY_COMPLIANT': 0, 'NON_COMPLIANT': 0}
+    
+    for compliance in analysis.values():
+        counts[compliance['status']] += 1
+    
+    total_missing = sum(len(c['missing_requirements']) for c in analysis.values())
+    total_matches = sum(len(c['exact_matches']) for c in analysis.values())
+    
+    return {
+        'total_indicators': total,
+        'fully_compliant': counts['FULLY_COMPLIANT'],
+        'partially_compliant': counts['PARTIALLY_COMPLIANT'],
+        'non_compliant': counts['NON_COMPLIANT'],
+        'total_exact_matches': total_matches,
+        'total_missing_requirements': total_missing,
+        'compliance_rate': counts['FULLY_COMPLIANT'] / total if total > 0 else 0
+    }
+
+# =============================================================================
+# ENHANCED PROCESSING
+# =============================================================================
+
+def integrate_suggestions(analysis: Dict, suggestions: List[Dict]) -> Dict:
+    """Integrate agent suggestions"""
+    logger.info(f"🤖 Processing {len(suggestions)} agent suggestions")
+    
+    # Group suggestions by indicator
+    grouped = {}
+    for suggestion in suggestions:
+        code = suggestion.get('indicator_code', '')
+        if code:
+            grouped.setdefault(code, []).append(suggestion)
+    
+    enhanced = {}
+    
+    for code, compliance in analysis.items():
+        enhanced[code] = dict(compliance)
+        enhanced[code]['action_plan'] = build_actions(
+            compliance, 
+            grouped.get(code, [])
+        )
     
     return enhanced
 
-def build_indicator_notes(enhanced, template, agent_suggestions_for_indicator):
-    """Build comprehensive notes for indicator"""
+def build_actions(compliance: Dict, suggestions: List[Dict]) -> List[Dict]:
+    """Build action plan"""
+    actions = []
+    
+    # Keep exact matches
+    for match in compliance['exact_matches']:
+        actions.append({
+            'action': 'KEEP',
+            'model_requirement': match['model_requirement'],
+            'current_sdf': match['sdf_question'].get('dax_name', ''),
+            'reasoning': 'Exact match found in SDF - fully compliant',
+            'status': match['status']
+        })
+    
+    # Process missing requirements
+    for missing in compliance['missing_requirements']:
+        action = find_best_action(missing['model_requirement'], suggestions)
+        if action:
+            actions.append(action)
+    
+    return actions
+
+def find_best_action(requirement: str, suggestions: List[Dict]) -> Optional[Dict]:
+    """Find best action for missing requirement"""
+    if not suggestions:
+        return None
+    
+    best_suggestion = None
+    best_score = 0
+    
+    for suggestion in suggestions:
+        agent_missing_req = suggestion.get('missing_requirement', '')
+        
+        requirement_match = False
+        if agent_missing_req:
+            if (requirement.lower() == agent_missing_req.lower() or
+                requirement.lower() in agent_missing_req.lower() or
+                agent_missing_req.lower() in requirement.lower()):
+                requirement_match = True
+            
+            # Component matching
+            if not requirement_match:
+                req_parts = set(part.strip().lower() for part in requirement.replace('_', ' ').split() if len(part.strip()) > 3)
+                agent_parts = set(part.strip().lower() for part in agent_missing_req.replace('_', ' ').split() if len(part.strip()) > 3)
+                if req_parts & agent_parts:
+                    requirement_match = True
+        
+        if requirement_match:
+            score = suggestion.get('score', 0)
+            if score > best_score:
+                best_score = score
+                best_suggestion = suggestion
+    
+    if best_suggestion:
+        action = best_suggestion.get('action', 'ADD')
+        sdf_match = best_suggestion.get('sdf_match', '')
+        reasoning = best_suggestion.get('reasoning', 'Agent recommendation')
+        
+        if action.upper() == 'REPLACE' and sdf_match and best_score >= MIN_REPLACE_SCORE:
+            return {
+                'action': 'REPLACE',
+                'model_requirement': requirement,
+                'suggested_sdf': sdf_match,
+                'score': best_score,
+                'reasoning': f"Agent suggested replacement: {reasoning}",
+                'status': '🔄 REPLACE SUGGESTED',
+                'confidence': best_suggestion.get('confidence', 'MEDIUM')
+            }
+        else:
+            return {
+                'action': 'ADD',
+                'model_requirement': requirement,
+                'suggested_sdf': sdf_match if sdf_match else '',
+                'score': best_score,
+                'reasoning': f"Model requirement missing. {reasoning if reasoning else 'Must be added to achieve compliance'}",
+                'status': '❓ ADD TO SDF'
+            }
+    
+    return None
+
+def get_existing_mappings(indicator_code: str, sdf_questions: List[Dict]) -> List[Dict]:
+    """Get existing SDF mappings for indicator"""
+    mappings = []
+    variations = get_variations(indicator_code)
+    
+    for question in sdf_questions:
+        var_mappings = question.get('variable_mappings', [])
+        for mapping in var_mappings:
+            if any(var in mapping for var in variations):
+                mappings.append({
+                    'dax_name': question['dax_name'],
+                    'question_text': question['text'],
+                    'mapped_via': mapping
+                })
+                break
+    
+    return mappings
+
+def get_variations(code: str) -> List[str]:
+    """Get indicator variations"""
+    variations = [code]
+    
+    for excel_code, model_code in INDICATOR_CODE_MAPPING.items():
+        if model_code == code:
+            variations.append(excel_code)
+            # Add translations
+            if excel_code.startswith('sensibilidad'):
+                variations.append(excel_code.replace('sensibilidad', 'sensitivity'))
+            elif excel_code.startswith('adaptación'):
+                variations.append(excel_code.replace('adaptación', 'adaptation'))
+            elif excel_code.startswith('exposición'):
+                variations.append(excel_code.replace('exposición', 'exposure'))
+            break
+    
+    return variations
+
+def build_enhanced_indicators(enhanced_analysis: Dict, existing: List[Dict],
+                            result_data: Dict, sdf_questions: List[Dict]) -> List[Dict]:
+    """Build enhanced indicators for Excel"""
+    indicators = []
+    existing_lookup = {ind.get('indicator_code', ''): ind for ind in existing}
+    
+    for code, compliance in enhanced_analysis.items():
+        indicator = build_indicator(code, compliance, existing_lookup, result_data, sdf_questions)
+        indicators.append(indicator)
+    
+    logger.info(f"📋 Built {len(indicators)} enhanced indicators")
+    return indicators
+
+def build_indicator(code: str, compliance: Dict, existing_lookup: Dict,
+                   result_data: Dict, sdf_questions: List[Dict]) -> Dict:
+    """Build single enhanced indicator with IMPROVED result column population"""
+    existing = existing_lookup.get(code, {})
+    indicator = dict(existing)
+    
+    # Add compliance info
+    indicator['compliance_status'] = compliance['status']
+    indicator['compliance_score'] = compliance['compliance_score']
+    
+    if code in result_data:
+        model_results = result_data[code]
+        
+        for col_key in ['result_0', 'result_50', 'result_100']:
+            model_value = model_results.get(col_key)
+            existing_value = indicator.get(col_key)
+            
+            if model_value and (not existing_value or str(existing_value).strip() in ['', 'None', 'null']):
+                indicator[col_key] = model_value
+                if col_key == 'result_100':
+                    logger.info(f"✅ Updated {col_key} for {code}: '{model_value}'")
+            elif col_key == 'result_100' and not model_value:
+                logger.info(f"⚠️ No model {col_key} data for {code}")
+    else:
+        logger.info(f"⚠️ No model result data found for indicator: {code}")
+    
+    for col_key in ['result_0', 'result_50', 'result_100']:
+        if not indicator.get(col_key) or str(indicator.get(col_key)).strip() in ['', 'None', 'null']:
+            fallback_value = get_best_result_value(indicator, col_key)
+            if fallback_value:
+                indicator[col_key] = fallback_value
+                if col_key == 'result_100':
+                    logger.info(f"✅ Fallback {col_key} for {code}: '{fallback_value}'")
+    
+    # Build SDF questions and notes
+    mappings = get_existing_mappings(code, sdf_questions)
+    indicator['sdf_questions_list'] = build_sdf_list(mappings, compliance.get('action_plan', []))
+    indicator['notes'] = build_notes(compliance, indicator['sdf_questions_list'])
+    
+    indicator['display_indicator_code'] = existing.get('excel_indicator_code', code)
+    apply_weights(indicator)
+    
+    return indicator
+
+def get_best_result_value(indicator: Dict, col_key: str) -> Optional[str]:
+    """Get best available result value"""
+    # Primary source
+    value = indicator.get(col_key)
+    if value and str(value).strip() and str(value) not in ['None', 'null', '']:
+        return str(value)
+    
+    alternative_fields = {
+        'result_0': [
+            'Result 0 (0%)', 'Not sensitive: 0 (0%)', 'No capacity: 0 (0%)', 'Level 1',
+            'resultado 0 (0%)', 'Resultado 0 (0%)', 'No es sensible: 0 (0%)',
+            'No tiene capacidad: 0 (0%)', 'Nivel 1', 'Not sensitive', 'No capacity'
+        ],
+        'result_50': [
+            'Result 0.5 (50%)', 'Sensitive: 0.5 (50%)', 'Can adapt: 0.5 (50%)', 'Level 2',
+            'resultado 0.5 (50%)', 'resultado 0,5 (50%)', 'Resultado 0.5 (50%)',
+            'Es sensible: 0.5 (50%)', 'Se puede adaptar: 0.5 (50%)', 'Nivel 2',
+            'Sensitive', 'Can adapt'
+        ], 
+        'result_100': [
+            'Result 1 (100%)', 'VERY sensitive: 1 (100%)', 'Adapts VERY well: 1 (100%)', 'Level 3',
+            'Very sensitive: 1 (100%)', 'Adapts very well: 1 (100%)', 'Result 100%',
+            'resultado 1 (100%)', 'Resultado 1 (100%)', 'Es MUY sensible: 1 (100%)',
+            'Se adapta MUY bien: 1 (100%)', 'Nivel 3', 'Very sensitive', 'Adapts very well', 
+            'VERY sensitive', 'Adapts VERY well', 'Level 3', 'Nivel 3'
+        ]
+    }
+    
+    for alt_field in alternative_fields.get(col_key, []):
+        alt_value = indicator.get(alt_field)
+        if alt_value and str(alt_value).strip() and str(alt_value) not in ['None', 'null', '']:
+            return str(alt_value)
+    
+    return None
+
+def apply_weights(indicator: Dict):
+    """Apply default weights"""
+    for key, default in DEFAULT_WEIGHTS.items():
+        if not indicator.get(key):
+            indicator[key] = default
+
+def build_sdf_list(mappings: List[Dict], actions: List[Dict]) -> str:
+    """Build SDF questions list"""
+    lines = [m['dax_name'] for m in mappings]
+    
+    # Add suggestions
+    existing_names = {m['dax_name'] for m in mappings}
+    for action in actions:
+        if action.get('action') == 'ADD':
+            suggested = action.get('suggested_sdf', '')
+            if suggested and suggested not in existing_names:
+                lines.append(suggested)
+    
+    return '\n'.join(lines) if lines else "No SDF questions mapped to this indicator"
+
+def build_notes(compliance: Dict, sdf_list: str) -> str:
+    """Build compliance notes"""
     notes_parts = []
     
-    # Template expectations
-    template_questions = template.get('expected_questions', [])
-    if template_questions and enhanced['status'] not in ['CALCULATED', 'EXTERNAL']:
-        notes_parts.append("TEMPLATE EXPECTS:")
-        notes_parts.extend([f"• {q}" for q in template_questions])
-    
-    # Debug logging
-    logger.info(f"Building notes for {enhanced['indicator_code']}: status={enhanced['status']}, suggestions={len(agent_suggestions_for_indicator)}")
-    
-    # Agent suggestions
-    if agent_suggestions_for_indicator:
-        notes_parts.append("\nACRA AGENT SUGGESTIONS:")
+    # Show exact matches
+    exact_matches = compliance.get('exact_matches', [])
+    if exact_matches:
+        already_mapped = [m for m in exact_matches if m['model_requirement'] in sdf_list]
+        needs_mapping = [m for m in exact_matches if m['model_requirement'] not in sdf_list]
         
-        for i, suggestion in enumerate(agent_suggestions_for_indicator[:3], 1):
-            notes_parts.extend(format_suggestion_entry(i, suggestion))
-
-    elif enhanced['status'] not in ['CALCULATED', 'EXTERNAL', 'MATCH']:
-        notes_parts.append("\nNO MATCHES: No suitable questions found")
+        if already_mapped:
+            notes_parts.extend([
+                "✅ PERFECT SITUATION:",
+                "Questions already mapped and meet indicator model requirements"
+            ])
+            for match in already_mapped:
+                notes_parts.append(f"   • {match['model_requirement']}")
+        
+        if needs_mapping:
+            if already_mapped:
+                notes_parts.append("\n🔗 NEEDS SIMPLE MAPPING:")
+            else:
+                notes_parts.append("🔗 NEEDS SIMPLE MAPPING:")
+            notes_parts.append("Questions exist in SDF but need to be mapped to this indicator")
+            for match in needs_mapping:
+                notes_parts.append(f"   • {match['model_requirement']}")
     
-    final_notes = '\n'.join(notes_parts)
-    logger.info(f"Final notes for {enhanced['indicator_code']}: {len(final_notes)} chars")
-    return final_notes
-
-def format_suggestion_entry(index, suggestion):
-    """Format individual suggestion entry"""
-    parts = [f"\n{index}."]
+    # Show missing requirements
+    action_plan = compliance.get('action_plan', [])
+    missing_actions = [a for a in action_plan if a['action'] in ['REPLACE', 'ADD']]
     
-    template_q = suggestion.get('template_question', '')
-    if template_q:
-        parts.append(f"   Template: {template_q[:50]}{'...' if len(template_q) > 50 else ''}")
+    if missing_actions:
+        has_agent = any('Agent' in action.get('reasoning', '') for action in missing_actions)
+        
+        if has_agent:
+            notes_parts.extend([
+                "\n🤖 AGENT ANALYZED:",
+                "Existing questions don't meet indicator model requirements, but agent found alternatives",
+                ""
+            ])
+        else:
+            notes_parts.extend([
+                "\n⏸️ AGENT DIDN'T ANALYZE:",
+                "Missing requirements need to be added manually",
+                ""
+            ])
+        
+        for action in missing_actions:
+            if action['action'] == 'REPLACE':
+                notes_parts.extend([
+                    f"• MISSING: {action['model_requirement']}",
+                    f"  AGENT FOUND: {action['suggested_sdf']}",
+                    f"  AGENT ANALYSIS: {action['reasoning']}",
+                    f"  RECOMMENDATION: Use {action['suggested_sdf']} as replacement "
+                    f"(Confidence: {action.get('confidence', 'MEDIUM')}, Score: {action.get('score', 0):.0%})",
+                    ""
+                ])
+            elif action['action'] == 'ADD':
+                notes_parts.append(f"• MISSING: {action['model_requirement']}")
+                if 'Agent' in action.get('reasoning', ''):
+                    if action.get('suggested_sdf'):
+                        notes_parts.extend([
+                            f"  AGENT FOUND: {action['suggested_sdf']} (similar but not exact)",
+                            f"  AGENT ANALYSIS: {action['reasoning']}",
+                            f"  RECOMMENDATION: Create exact question or use similar one"
+                        ])
+                    else:
+                        notes_parts.extend([
+                            f"  AGENT ANALYSIS: {action['reasoning']}",
+                            f"  AGENT RESULT: No suitable alternatives found",
+                            f"  RECOMMENDATION: Must create new question"
+                        ])
+                    notes_parts.append("")
     
-    code = suggestion.get('code', '')
-    dax = suggestion.get('dax', '')
-    if code and dax:
-        parts.append(f"   Code: {code} | DAX: {dax}")
+    # Summary
+    if action_plan and any('Agent' in action.get('reasoning', '') for action in action_plan):
+        keep = len([a for a in action_plan if a['action'] == 'KEEP'])
+        replace = len([a for a in action_plan if a['action'] == 'REPLACE'])
+        add = len([a for a in action_plan if a['action'] == 'ADD'])
+        notes_parts.append(f"SUMMARY: {keep} Perfect, {replace} Can Replace, {add} Need Creation")
     
-    score = suggestion.get('score', 0)
-    if score:
-        parts.append(f"   Score: {score:.0%}")
-    
-    reasoning = suggestion.get('reasoning', '')
-    if reasoning:
-        parts.append(f"   Reasoning: {reasoning[:100]}{'...' if len(reasoning) > 100 else ''}")
-    
-    return parts
+    return '\n'.join(notes_parts)
 
 # =============================================================================
-# EXCEL GENERATION
+# EXCEL OPERATIONS
 # =============================================================================
 
-def create_enhanced_excel(survey_name, indicators, bucket):
-    """Create enhanced Excel file with agent suggestions"""
+def create_excel(survey_name: str, indicators: List[Dict], bucket: str) -> Dict:
+    """Create enhanced Excel"""
     session_id = f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{str(uuid.uuid4())[:8]}"
     
-    excel_key = find_excel_file(bucket, survey_name)
+    excel_key = find_excel(bucket, survey_name)
     excel_obj = s3.get_object(Bucket=bucket, Key=excel_key)
     workbook = load_workbook(BytesIO(excel_obj['Body'].read()))
     
-    sheet = next((workbook[name] for name in workbook.sheetnames 
-                 if name.strip().upper() == 'INDICATORS'), None)
-    if not sheet:
-        raise ValueError("INDICATORS sheet not found")
+    sheet = find_sheet(workbook)
+    update_sheet(sheet, indicators)
     
-    update_worksheet_with_indicators(sheet, indicators)
-    
-    output_key = f"sessions/{session_id}/output/{survey_name}_enhanced_agent_sdf.xlsx"
-    save_workbook_to_s3(workbook, bucket, output_key)
-    save_session_metadata(bucket, session_id, survey_name, output_key, excel_key, len(indicators))
+    # Save to S3
+    output_key = f"sessions/{session_id}/output/{survey_name}_model_first_compliance.xlsx"
+    save_workbook(workbook, bucket, output_key)
+    save_metadata(bucket, session_id, survey_name, output_key, excel_key, len(indicators))
     
     return {
-        "session_id": session_id, 
+        "session_id": session_id,
         "enhanced_xlsx_key": output_key,
-        "file_info": f"Enhanced: {survey_name}_enhanced_agent_sdf.xlsx",
-        "processing_status": "completed", 
+        "file_info": f"Enhanced: {survey_name}_model_first_compliance.xlsx",
+        "processing_status": "completed",
         "indicators_count": len(indicators),
         "original_xlsx_key": excel_key,
-        "approach": "agent_sdf_analysis"
+        "approach": "model_first_compliance"
     }
 
-def update_worksheet_with_indicators(sheet, indicators):
-    """Update worksheet with enhanced indicator data"""
-    columns = map_excel_columns(sheet)
+def update_sheet(sheet, indicators: List[Dict]):
+    """Update worksheet with indicators"""
+    columns = map_columns(sheet)
     
     for idx, indicator in enumerate(indicators, start=2):
         if idx > sheet.max_row:
             break
-        update_indicator_row(sheet, idx, indicator, columns)
+        update_row(sheet, idx, indicator, columns)
 
-def map_excel_columns(sheet):
-    """Map Excel column headers to field names"""
+def map_columns(sheet) -> Dict:
+    """Map Excel columns"""
     columns = {}
+    
     for col_idx, cell in enumerate(sheet[1], 1):
         if cell.value:
             header = str(cell.value).strip().lower()
-            for excel_header, field_name in EXCEL_FIELD_MAPPING.items():
-                if excel_header.lower() == header:
-                    columns[field_name] = col_idx
-                    break
+            
+            # Column mapping
+            if any(pattern in header for pattern in ['lista preguntas fed', 'sdf questions list', 'fed questions list']):
+                columns['sdf_questions'] = col_idx
+            elif any(pattern in header for pattern in ['notas', 'notes']):
+                columns['notes'] = col_idx
+            elif any(pattern in header for pattern in [
+                'resultado 0 (0%)', 'result 0 (0%)', 'no es sensible', 'not sensitive', 
+                'no tiene capacidad', 'no capacity', 'nivel 1', 'level 1'
+            ]):
+                columns['result_0'] = col_idx
+            elif any(pattern in header for pattern in [
+                'resultado 0.5 (50%)', 'resultado 0,5 (50%)', 'result 0.5 (50%)', 
+                'es sensible', 'sensitive', 'se puede adaptar', 'can adapt',
+                'nivel 2', 'level 2'
+            ]):
+                columns['result_50'] = col_idx
+            elif any(pattern in header for pattern in [
+                'resultado 1 (100%)', 'result 1 (100%)', 'muy sensible', 'very sensitive',
+                'adapta muy bien', 'adapts very well', 'nivel 3', 'level 3'
+            ]):
+                columns['result_100'] = col_idx
+            elif any(pattern in header for pattern in ['peso exposición 1', 'weight exposure 1']):
+                columns['weight_1'] = col_idx
+            elif any(pattern in header for pattern in ['peso exposición 2', 'weight exposure 2']):
+                columns['weight_2'] = col_idx
+            elif any(pattern in header for pattern in ['peso exposición 3', 'weight exposure 3']):
+                columns['weight_3'] = col_idx
+    
     return columns
 
-def update_indicator_row(sheet, row_idx, indicator, columns):
-    """Update single indicator row in Excel"""
-    updates = {
-        'sdf_questions': indicator.get('sdf_questions_list', '').replace(', ', '\n'),
-        'result_0': indicator.get('result_0', ''),
-        'result_50': indicator.get('result_50', ''),
-        'result_100': indicator.get('result_100', ''),
-        'notes': indicator.get('notes', ''),
-        'weight_1': indicator.get('weight_1', ''),
-        'weight_2': indicator.get('weight_2', ''),
-        'weight_3': indicator.get('weight_3', '')
-    }
+def update_row(sheet, row_idx: int, indicator: Dict, columns: Dict):
+    """Update single row with enhanced result column handling"""
+    if 'sdf_questions' in columns:
+        update_cell(sheet, row_idx, columns['sdf_questions'], indicator.get('sdf_questions_list', ''))
     
-    for field, value in updates.items():
-        if field in columns and value:
-            cell = sheet.cell(row=row_idx, column=columns[field])
+    if 'notes' in columns:
+        notes_value = indicator.get('notes', '')
+        update_cell(sheet, row_idx, columns['notes'], notes_value)
+        # Set column width
+        if notes_value:
+            notes_col_letter = sheet.cell(row=1, column=columns['notes']).column_letter
+            if sheet.column_dimensions[notes_col_letter].width is None or sheet.column_dimensions[notes_col_letter].width < 50:
+                sheet.column_dimensions[notes_col_letter].width = 50
+    
+    for col_key in ['result_0', 'result_50', 'result_100']:
+        if col_key in columns:
+            # Try primary value first
+            value = indicator.get(col_key)
             
-            if field.startswith('weight_') and value:
-                try:
-                    cell.value = float(value) if '.' in str(value) else int(float(value))
-                except:
-                    cell.value = value
-            else:
-                cell.value = value
+            # If no primary value, try fallback
+            if not value or str(value).strip() in ['', 'None', 'null']:
+                value = get_best_result_value(indicator, col_key)
             
-            cell.alignment = Alignment(vertical='top', wrap_text=True, horizontal='left')
+            # Update if we have a value
+            if value and str(value).strip() and str(value) not in ['None', 'null', '']:
+                update_cell(sheet, row_idx, columns[col_key], str(value))
+                if col_key == 'result_100':  # DEBUG logging for result_100
+                    logger.info(f"📝 EXCEL UPDATE {col_key} row {row_idx}: '{value}'")
+            elif col_key == 'result_100':  # DEBUG: log when we don't update result_100
+                logger.info(f"⚠️ NO UPDATE {col_key} row {row_idx}: no valid value found")
     
-    # Set row height based on notes content
-    notes_content = indicator.get('notes', '')
-    notes_lines = notes_content.count('\n') + 1 if notes_content else 1
-    sheet.row_dimensions[row_idx].height = max(notes_lines * 22, 100)
+    # Update weight columns
+    for col_key in ['weight_1', 'weight_2', 'weight_3']:
+        if col_key in columns:
+            value = indicator.get(col_key, DEFAULT_WEIGHTS.get(col_key))
+            if value:
+                sheet.cell(row=row_idx, column=columns[col_key]).value = float(value)
     
-    # Set column widths
-    column_widths = {
-        'A': 15, 'B': 20, 'C': 15, 'D': 20, 'E': 25, 'F': 45, 
-        'G': 35, 'H': 35, 'I': 35, 'J': 100, 'K': 20, 'L': 12, 'M': 12, 'N': 12
-    }
-    for col_letter, width in column_widths.items():
-        sheet.column_dimensions[col_letter].width = width
+    # Set row height
+    notes_lines = indicator.get('notes', '').count('\n') + 1
+    sdf_lines = indicator.get('sdf_questions_list', '').count('\n') + 1
+    max_lines = max(notes_lines, sdf_lines, 4)
+    height = max(max_lines * 18, 90)
+    sheet.row_dimensions[row_idx].height = height
 
-def save_workbook_to_s3(workbook, bucket, output_key):
+def update_cell(sheet, row_idx: int, col_idx: int, value: str):
+    """Update cell with alignment"""
+    if value:
+        cell = sheet.cell(row=row_idx, column=col_idx)
+        cell.value = value
+        cell.alignment = Alignment(vertical='top', wrap_text=True, horizontal='left')
+
+def save_workbook(workbook, bucket: str, output_key: str):
     """Save workbook to S3"""
-    output_stream = BytesIO()
-    workbook.save(output_stream)
-    output_stream.seek(0)
+    stream = BytesIO()
+    workbook.save(stream)
+    stream.seek(0)
     
     s3.put_object(
-        Bucket=bucket, 
-        Key=output_key, 
-        Body=output_stream.getvalue(),
+        Bucket=bucket,
+        Key=output_key,
+        Body=stream.getvalue(),
         ContentType='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
     )
 
-def save_session_metadata(bucket, session_id, survey_name, output_key, excel_key, indicators_count):
+def save_metadata(bucket: str, session_id: str, survey_name: str, output_key: str, 
+                 excel_key: str, count: int):
     """Save session metadata"""
     metadata = {
-        "session_id": session_id, 
+        "session_id": session_id,
         "survey_name": survey_name,
         "created_at": datetime.now().isoformat(),
         "files": {"enhanced_xlsx": output_key, "original_xlsx": excel_key},
-        "summary": {"total_indicators": indicators_count, "approach": "agent_sdf_analysis"},
-        "semantic_analysis": {"agent_driven": True, "sdf_csv_direct": True}
+        "summary": {"total_indicators": count, "approach": "model_first_compliance"}
     }
     
     s3.put_object(
-        Bucket=bucket, 
+        Bucket=bucket,
         Key=f"sessions/{session_id}/metadata.json",
-        Body=json.dumps(metadata, indent=2).encode('utf-8'), 
+        Body=json.dumps(metadata, indent=2).encode('utf-8'),
         ContentType='application/json'
     )
 
@@ -789,74 +1251,95 @@ def save_session_metadata(bucket, session_id, survey_name, output_key, excel_key
 # REQUEST HANDLERS
 # =============================================================================
 
-def handle_analyze_request(survey_name, climate_questions, templates, existing_structure, all_sdf_questions):
-    """Handle analyze request - prepare data for agent"""
-    agent_data = prepare_agent_data(climate_questions, templates, existing_structure, all_sdf_questions)
+def handle_analyze(survey_name: str, requirements: Dict, sdf_questions: List[Dict], 
+                  existing: List[Dict], result_data: Dict) -> Dict:
+    """Handle analyze request"""
+    analysis = analyze_compliance(requirements, sdf_questions)
+    
+    # Prepare for agent
+    missing_for_agent = []
+    summary_for_agent = {}
+    
+    for code, compliance in analysis.items():
+        summary_for_agent[code] = {
+            'status': compliance['status'],
+            'compliance_score': compliance['compliance_score'],
+            'exact_matches': [
+                {
+                    'model_requirement': match['model_requirement'],
+                    'sdf_dax_name': match['sdf_question'].get('dax_name', ''),
+                    'status': '✅ KEEP'
+                }
+                for match in compliance['exact_matches']
+            ],
+            'missing_requirements': [
+                {
+                    'model_requirement': missing['model_requirement'],
+                    'requirement_text': missing['requirement_text'],
+                    'status': '❓ NEEDS ACTION'
+                }
+                for missing in compliance['missing_requirements']
+            ]
+        }
+        
+        # Extract missing for agent
+        for missing in compliance['missing_requirements']:
+            missing_for_agent.append({
+                'indicator_code': code,
+                'missing_requirement': missing['model_requirement'],
+                'requirement_text': missing['requirement_text'],
+                'status': missing['status']
+            })
     
     return {
         "survey_name": survey_name,
-        "approach": "agent_sdf_analysis",
+        "approach": "model_first_compliance",
         "data_for_agent": {
-            "indicators_needing_suggestions": agent_data['indicators_needing_suggestions'],
-            "sdf_questions_for_analysis": agent_data['sdf_questions_for_analysis'],
-            "mapped_questions_to_exclude": agent_data['mapped_questions_to_exclude'],
-            "approach_description": "Agent analyzes SDF CSV data directly for semantic matching"
+            'compliance_analysis': summary_for_agent,
+            'missing_requirements_needing_suggestions': missing_for_agent,
+            'sdf_questions_for_analysis': sdf_questions,
+            'compliance_summary': generate_summary(analysis)
         },
-        "summary": {
-            "total_indicators": len(existing_structure),
-            "priority_indicators_selected": len(agent_data['indicators_needing_suggestions']),
-            "sdf_questions_available": len(all_sdf_questions),
-            "description": "Agent-driven semantic analysis of SDF CSV data"
+        "compliance_analysis": {
+            "summary": generate_summary(analysis),
+            "detailed_compliance": analysis,
+            "missing_requirements_count": len(missing_for_agent)
         },
-        "processing_status": "ready_for_agent_sdf_analysis"
+        "processing_status": "ready_for_compliance_agent_analysis"
     }
 
-def handle_generate_request(event, survey_name, climate_questions, templates, existing_structure, bucket):
-    """Handle generate request - process agent suggestions and create Excel"""
-    agent_suggestions = get_agent_suggestions(event)
+def handle_generate(event: Dict, survey_name: str, requirements: Dict, 
+                   sdf_questions: List[Dict], existing: List[Dict], 
+                   bucket: str, result_data: Dict) -> Dict:
+    """Handle generate request"""
+    suggestions = get_agent_suggestions(event)
     
-    if not agent_suggestions:
-        logger.warning("No agent suggestions provided")
-        agent_suggestions = []
-    else:
-        logger.info(f"Using {len(agent_suggestions)} agent suggestions")
-    
-    enhanced_indicators = integrate_agent_suggestions(climate_questions, templates, existing_structure, agent_suggestions)
-    excel_info = create_enhanced_excel(survey_name, enhanced_indicators, bucket)
-    
-    indicators_with_current_mappings = sum(1 for i in enhanced_indicators if i.get('status') == 'MATCH')
-    indicators_with_suggestions = len(set(s.get('indicator_code') for s in agent_suggestions if s.get('indicator_code')))
-    
-    logger.info(f"Processing completed: {excel_info['session_id']}")
+    analysis = analyze_compliance(requirements, sdf_questions)
+    enhanced = integrate_suggestions(analysis, suggestions)
+    indicators = build_enhanced_indicators(enhanced, existing, result_data, sdf_questions)
+    excel_info = create_excel(survey_name, indicators, bucket)
     
     return {
         "survey_name": survey_name,
-        "approach": "agent_sdf_analysis",
+        "approach": "model_first_compliance",
         "summary": {
-            "total_indicators": len(enhanced_indicators),
-            "indicators_with_current_mappings": indicators_with_current_mappings,
-            "indicators_with_suggestions": indicators_with_suggestions,
-            "total_suggestions": len(agent_suggestions),
-            "description": "Enhanced Excel with agent SDF analysis suggestions"
+            "total_indicators": len(indicators),
+            "compliance_summary": generate_summary(enhanced),
+            "agent_suggestions_processed": len(suggestions),
+            "description": "Model-first compliance analysis with action recommendations"
         },
         "session_info": excel_info,
-        "processing_status": "completed",
-        "semantic_analysis": {
-            "approach": "agent_sdf_direct_analysis",
-            "sdf_questions_analyzed": len(existing_structure),
-            "suggestions_generated": len(agent_suggestions),
-            "agent_driven": True
-        }
+        "processing_status": "completed"
     }
 
-def build_lambda_response(event, result):
-    """Build standardized Lambda response"""
+def build_response(event: Dict, result: Dict) -> Dict:
+    """Build Lambda response"""
     return {
         "messageVersion": event.get("messageVersion"),
         "response": {
-            "actionGroup": event.get("actionGroup"), 
+            "actionGroup": event.get("actionGroup"),
             "apiPath": event.get("apiPath"),
-            "httpMethod": event.get("httpMethod"), 
+            "httpMethod": event.get("httpMethod"),
             "httpStatusCode": 200,
             "responseBody": {
                 "application/json": {
@@ -873,45 +1356,47 @@ def build_lambda_response(event, result):
 # =============================================================================
 
 def handler(event, context):
-    """Main Lambda handler for agent survey processing"""
-    logger.info("=== Agent SDF Analysis Survey Processor ===")
+    """Main Lambda handler"""
+    logger.info("🚀 MODEL-FIRST COMPLIANCE ANALYZER - FIXED VERSION")
     
     survey_name = get_survey_name(event)
     bucket = os.environ.get('S3_BUCKET')
     api_path = event.get("apiPath", "/analyze")
     
-    logger.info(f"Survey: {survey_name}, API Path: {api_path}")
+    logger.info(f"📋 Survey: {survey_name}, API: {api_path}")
     
     try:
-        files = find_survey_files(bucket, survey_name)
-        if not files: 
+        files = find_files(bucket, survey_name)
+        if not files:
             raise ValueError(f"No files found for survey: {survey_name}")
         
-        logger.info(f"Found {len(files)} files")
+        language = detect_language(files)
         
-        climate_questions = extract_climate_questions(files, bucket)
-        all_sdf_questions = extract_all_sdf_questions(files, bucket)
-        templates = extract_indicator_templates(files, bucket)
-        existing_structure = extract_existing_indicators(bucket, survey_name)
+        # Extract data
+        sdf_questions = extract_sdf_questions(files, bucket)
+        existing = extract_indicators(bucket, survey_name)
+        requirements, result_data = extract_requirements(files, bucket)
         
-        logger.info(f"Extracted: {len(climate_questions)} climate questions, {len(all_sdf_questions)} SDF questions, {len(templates)} templates, {len(existing_structure)} indicators")
+        logger.info(f"📊 Data extracted: {len(requirements)} model requirements, "
+                   f"{len(sdf_questions)} SDF questions, {len(existing)} indicators")
         
+        # Route request
         if api_path == "/analyze":
-            result = handle_analyze_request(survey_name, climate_questions, templates, existing_structure, all_sdf_questions)
+            result = handle_analyze(survey_name, requirements, sdf_questions, existing, result_data)
         elif api_path == "/generate":
-            result = handle_generate_request(event, survey_name, climate_questions, templates, existing_structure, bucket)
+            result = handle_generate(event, survey_name, requirements, sdf_questions, existing, bucket, result_data)
         else:
             raise ValueError(f"Unknown API path: {api_path}")
         
-        logger.info(f"=== Agent SDF analysis completed: {api_path} ===")
+        logger.info(f"✅ Processing completed successfully")
         
     except Exception as e:
-        logger.error(f"Agent SDF analysis failed: {str(e)}")
+        logger.error(f"❌ Analysis failed: {str(e)}")
         result = {
-            "survey_name": survey_name, 
-            "error": str(e), 
+            "survey_name": survey_name,
+            "error": str(e),
             "processing_status": "failed",
-            "approach": "agent_sdf_analysis"
+            "approach": "model_first_compliance"
         }
     
-    return build_lambda_response(event, result)
+    return build_response(event, result)

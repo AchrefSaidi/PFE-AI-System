@@ -70,3 +70,32 @@ variable "tags" {
   type        = map(string)
   default     = {}
 }
+
+variable "agent_collaboration" {
+  description = "Agent collaboration mode (DISABLED, SUPERVISOR, or SUPERVISOR_ROUTER)"
+  type        = string
+  default     = "DISABLED"
+  
+  validation {
+    condition = contains(["DISABLED", "SUPERVISOR", "SUPERVISOR_ROUTER"], var.agent_collaboration)
+    error_message = "agent_collaboration must be one of: DISABLED, SUPERVISOR, SUPERVISOR_ROUTER"
+  }
+}
+
+variable "prepare_agent" {
+  description = "Whether to prepare the agent after creation/update"
+  type        = bool
+  default     = true
+}
+
+variable "allow_supervisor_invoke" {
+  description = "Allow supervisor agents to invoke this agent"
+  type        = bool
+  default     = false
+}
+
+variable "supervisor_agent_arns" {
+  description = "List of supervisor agent ARNs allowed to invoke this agent"
+  type        = list(string)
+  default     = []
+}

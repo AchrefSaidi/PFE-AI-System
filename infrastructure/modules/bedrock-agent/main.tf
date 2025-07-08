@@ -29,7 +29,8 @@ resource "aws_bedrockagent_agent" "this" {
   foundation_model            = var.foundation_model
   description = var.description != "" ? var.description : "${local.agent_name} Bedrock Agent"
   instruction                 = var.instruction
-  prepare_agent               = true
+  prepare_agent               = var.prepare_agent
+  agent_collaboration         = var.agent_collaboration
 
   tags = local.common_tags
 
@@ -118,6 +119,32 @@ resource "aws_iam_policy" "agent" {
             var.s3_bucket_arns,
             [for arn in var.s3_bucket_arns : "${arn}/*"]
           ])
+        }
+      ] : [],
+      var.agent_collaboration == "SUPERVISOR" ? [
+        {
+          Effect = "Allow"
+          Action = [
+            "bedrock:GetAgent",
+            "bedrock:GetAgentAlias",
+            "bedrock:InvokeAgent",
+            "bedrock-agent-runtime:InvokeAgent"
+          ]
+          Resource = [
+            "arn:aws:bedrock:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:agent/*",
+            "arn:aws:bedrock:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:agent-alias/*"
+          ]
+        }
+      ] : [],
+      var.allow_supervisor_invoke ? [
+        {
+          Effect = "Allow"
+          Action = [
+            "bedrock-agent-runtime:InvokeAgent"
+          ]
+          Resource = length(var.supervisor_agent_arns) > 0 ? var.supervisor_agent_arns : [
+            "arn:aws:bedrock:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:agent/*"
+          ]
         }
       ] : []
     )
