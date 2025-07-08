@@ -2,8 +2,8 @@ import {
   S3Client,
   PutObjectCommand,
   ObjectCannedACL,
-  CreateBucketCommand,
   HeadBucketCommand,
+  CreateBucketCommand,
   GetObjectCommand,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
@@ -11,24 +11,39 @@ import { NextResponse } from "next/server";
 import { Readable } from "stream";
 import * as xlsx from "xlsx";
 
-const s3 = new S3Client({
-  endpoint: "http://localhost:9000",
-  region: process.env.AWS_REGION!,
-  forcePathStyle: true,
-  credentials: {
-    accessKeyId: process.env.AWS_ACCESS_KEY_ID!,
-    secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY!,
-  },
-});
+function createS3Client() {
+  if (process.env.USE_MINIO === "true") {
+    console.log("Creating MinIO client");
+    return new S3Client({
+      region: "us-east-1",
+      endpoint: "http://localhost:9000",
+      credentials: {
+        accessKeyId: "minioadmin",
+        secretAccessKey: "minioadmin",
+      },
+      forcePathStyle: true,
+    });
+  } else {
+    console.log("Creating AWS S3 client");
+    return new S3Client({
+      region: process.env.AWS_REGION!,
+    });
+  }
+}
+
+const s3 = createS3Client();
 
 async function ensureBucketExists(bucketName: string) {
   try {
     await s3.send(new HeadBucketCommand({ Bucket: bucketName }));
   } catch (err: any) {
-    if (err.name === "NotFound") {
-      await s3.send(new CreateBucketCommand({ Bucket: bucketName }));
-    } else {
-      throw err;
+    if (err.name === "NotFound" && process.env.USE_MINIO === "true") {
+      try {
+        await s3.send(new CreateBucketCommand({ Bucket: bucketName }));
+        console.log(`Created MinIO bucket: ${bucketName}`);
+      } catch (createErr: any) {
+        console.error(`❌ Failed to create bucket: ${createErr.message}`);
+      }
     }
   }
 }
@@ -46,61 +61,76 @@ async function convertXLSXtoCSV(
   key: string,
   metadata: Record<string, string>
 ) {
-  const obj = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
-  const body = await streamToBuffer(obj.Body as Readable);
-  const workbook = xlsx.read(body, { type: "buffer" });
-
-  const csvFiles: { name: string; content: string }[] = [];
-
-  workbook.SheetNames.forEach((sheetName) => {
-    const sheet = workbook.Sheets[sheetName];
-    const csv = xlsx.utils.sheet_to_csv(sheet);
-    csvFiles.push({ name: sheetName, content: csv });
-  });
-
-  const sourceExcelFile = key.split("/").pop();
-
-  for (const { name, content } of csvFiles) {
-    const csvKey = key.replace(/\.xlsx$/, `__${name}.csv`);
-    const metadataKey = `${csvKey}.metadata.json`;
-
-    const extendedMetadata = {
-      ...metadata,
-      source_excel_file: sourceExcelFile!,
-    };
-
-    await s3.send(
-      new PutObjectCommand({
-        Bucket: bucket,
-        Key: csvKey,
-        Body: content,
-        ContentType: "text/csv",
-        ACL: ObjectCannedACL.private,
-        Metadata: extendedMetadata,
-      })
+  try {
+    const obj = await s3.send(
+      new GetObjectCommand({ Bucket: bucket, Key: key })
     );
+    const body = await streamToBuffer(obj.Body as Readable);
+    const workbook = xlsx.read(body, { type: "buffer" });
 
-    const metadataBody = JSON.stringify(
-      {
-        metadataAttributes: {
-          ...extendedMetadata,
-          originalFileName: csvKey.split("/").pop(),
-          uploadedAt: new Date().toISOString(),
+    const csvFiles: { name: string; content: string }[] = [];
+
+    workbook.SheetNames.forEach((sheetName) => {
+      const sheet = workbook.Sheets[sheetName];
+      const csv = xlsx.utils.sheet_to_csv(sheet);
+      csvFiles.push({ name: sheetName, content: csv });
+    });
+
+    const sourceExcelFile = key.split("/").pop();
+
+    for (const { name, content } of csvFiles) {
+      let csvKey: string;
+      if (name.includes("SDF") || name.includes("FED")) {
+        csvKey = key
+          .replace(/\.xlsx$/, `__${name}.csv`)
+          .replace("documents/general-data-source/", "documents/csv-sdf/");
+      } else {
+        csvKey = key.replace(/\.xlsx$/, `__${name}.csv`);
+      }
+
+      const metadataKey = `${csvKey}.metadata.json`;
+
+      const extendedMetadata = {
+        ...metadata,
+        source_excel_file: sourceExcelFile!,
+      };
+
+      await s3.send(
+        new PutObjectCommand({
+          Bucket: bucket,
+          Key: csvKey,
+          Body: content,
+          ContentType: "text/csv",
+          ACL: ObjectCannedACL.private,
+          Metadata: extendedMetadata,
+        })
+      );
+
+      const metadataBody = JSON.stringify(
+        {
+          metadataAttributes: {
+            ...extendedMetadata,
+            originalFileName: csvKey.split("/").pop(),
+            uploadedAt: new Date().toISOString(),
+          },
         },
-      },
-      null,
-      2
-    );
+        null,
+        2
+      );
 
-    await s3.send(
-      new PutObjectCommand({
-        Bucket: bucket,
-        Key: metadataKey,
-        Body: metadataBody,
-        ContentType: "application/json",
-        ACL: ObjectCannedACL.private,
-      })
-    );
+      await s3.send(
+        new PutObjectCommand({
+          Bucket: bucket,
+          Key: metadataKey,
+          Body: metadataBody,
+          ContentType: "application/json",
+          ACL: ObjectCannedACL.private,
+        })
+      );
+    }
+  } catch (error) {
+    console.error("XLSX conversion failed:", error);
+    throw error;
   }
 }
 
@@ -109,6 +139,7 @@ export async function GET(req: Request) {
     const { searchParams } = new URL(req.url);
     const bucketName = process.env.AWS_S3_BUCKET!;
     const files = searchParams.getAll("files");
+
     if (!files.length) {
       return NextResponse.json({ error: "No files provided" }, { status: 400 });
     }
@@ -134,7 +165,7 @@ export async function GET(req: Request) {
         const [fileName, fileType] = file.split(":");
         if (!fileName || !fileType) return null;
 
-        const basePath = `knowledge-base/${metadata.agent_type}/${metadata.region}/${metadata.crop_type}`;
+        const basePath = `documents/general-data-source/${metadata.agent_type}/${metadata.region}/${metadata.crop_type}`;
         const fileKey = `${basePath}/${fileName}`;
         const metadataKey = `${fileKey}.metadata.json`;
 

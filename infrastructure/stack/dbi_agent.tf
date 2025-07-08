@@ -5,7 +5,7 @@ module "dbi_agents_dbi_agent" {
   environment      = terraform.workspace
   foundation_model = "arn:aws:bedrock:eu-central-1:195275667204:inference-profile/eu.amazon.nova-lite-v1:0"
   description      = "DBI Agent for Excel compliance checking against certification standards"
-  create_alias     = false
+  create_alias     = true
   alias_name = "dbi-agents-dbi-agent-${terraform.workspace}"
   agent_collaboration = "DISABLED"
   allow_supervisor_invoke = true

@@ -4,9 +4,11 @@ module "dbi_agents_acra_agent" {
   agent_name       = "dbi-agents-acra-agent"
   environment      = terraform.workspace
   foundation_model = "arn:aws:bedrock:eu-central-1:195275667204:inference-profile/eu.anthropic.claude-3-7-sonnet-20250219-v1:0"
- # foundation_model = "arn:aws:bedrock:eu-central-1:195275667204:inference-profile/eu.amazon.nova-lite-v1:0"
+
+ #foundation_model = "arn:aws:bedrock:eu-central-1:195275667204:inference-profile/eu.amazon.nova-lite-v1:0"
   description      = "ACRA Agent with SDF Analysis"
-  create_alias     = false
+  create_alias     = true
+
   alias_name = "dbi-agents-acra-agent-${terraform.workspace}"
   agent_collaboration = "DISABLED"
   allow_supervisor_invoke = true
@@ -207,6 +209,10 @@ resource "aws_lambda_function" "acra_knowledge_filter_lambda" {
   memory_size      = 256
   role             = aws_iam_role.acra_filter_lambda_role.arn
   
+  tracing_config {
+    mode = "Active"
+  }
+  
   environment {
     variables = {
       KNOWLEDGE_BASE_ID = aws_bedrockagent_knowledge_base.dbi_agents_knowledge_base.id
@@ -244,6 +250,14 @@ resource "aws_iam_policy" "acra_filter_lambda_policy" {
           "logs:PutLogEvents"
         ],
         Resource = "arn:aws:logs:*:*:*"
+      },
+      {
+        Effect = "Allow"
+        Action = [
+          "xray:PutTraceSegments",
+          "xray:PutTelemetryRecords"
+        ]
+        Resource = "*"
       },
       {
         Effect = "Allow",
@@ -293,6 +307,9 @@ resource "aws_lambda_function" "survey_analyzer" {
   memory_size      = 512
   role             = aws_iam_role.survey_analyzer.arn
   
+  tracing_config {
+    mode = "Active"
+  }
   layers = [
     "arn:aws:lambda:eu-central-1:336392948345:layer:AWSSDKPandas-Python310:7"
   ]
@@ -300,6 +317,10 @@ resource "aws_lambda_function" "survey_analyzer" {
     variables = {
       S3_BUCKET = aws_s3_bucket.dbi_agents_knowledgebase.id
     }
+  }
+  tags = {
+    Environment = terraform.workspace
+    Service     = "survey-analysis"
   }
 }
 
@@ -344,6 +365,14 @@ resource "aws_iam_policy" "survey_analyzer" {
           aws_s3_bucket.dbi_agents_knowledgebase.arn,
           "${aws_s3_bucket.dbi_agents_knowledgebase.arn}/*"
         ]
+      },
+        {
+        Effect = "Allow"
+        Action = [
+          "xray:PutTraceSegments",
+          "xray:PutTelemetryRecords"
+        ]
+        Resource = "*"
       },
       {
         Effect = "Allow"

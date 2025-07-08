@@ -101,6 +101,14 @@ resource "aws_iam_policy" "dbi_agents_lambda" {
         Resource = "arn:aws:logs:*:*:*"
       },
       {
+        Effect = "Allow"
+        Action = [
+          "xray:PutTraceSegments",
+          "xray:PutTelemetryRecords"
+        ]
+        Resource = "*"
+      },
+      {
         Effect = "Allow",
         Action = [
           "s3:GetObject",

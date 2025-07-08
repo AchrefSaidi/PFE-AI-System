@@ -10,6 +10,7 @@ on:
   workflow_dispatch:
 
 env:
+  USE_MINIO: true
   AWS_ACCESS_KEY_ID: minioadmin
   AWS_SECRET_ACCESS_KEY: minioadmin
   AWS_REGION: us-east-1

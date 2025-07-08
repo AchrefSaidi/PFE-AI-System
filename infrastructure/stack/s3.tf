@@ -31,7 +31,10 @@ resource "aws_s3_bucket_cors_configuration" "dbi_agents_knowledgebase" {
 
   cors_rule {
     allowed_methods = ["GET", "POST", "PUT"]
-    allowed_origins = ["http://localhost"]
+    allowed_origins = [
+      "http://localhost:3000",
+      "https://*.${var.aws_region}.awsapprunner.com"
+    ]
     allowed_headers = ["*"]
   }
 }

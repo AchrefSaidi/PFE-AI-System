@@ -53,6 +53,10 @@ resource "aws_lambda_function" "dbi_agents_data_sync" {
   memory_size = 128
   role        = aws_iam_role.dbi_agents_lambda.arn
 
+  tracing_config {
+    mode = "Active"
+  }
+  
   environment {
     variables = {
       KNOWLEDGE_BASE_ID = aws_bedrockagent_knowledge_base.dbi_agents_knowledge_base.id
@@ -150,6 +154,11 @@ resource "aws_lambda_function" "dbi_agents_csv_transform" {
   timeout       = 300
   memory_size   = 128
   role          = aws_iam_role.dbi_agents_lambda.arn
+  
+  tracing_config {
+    mode = "Active"
+  }
+  
 }
 
 
