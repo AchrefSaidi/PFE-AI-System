@@ -6,7 +6,7 @@ import csv
 import uuid
 from io import StringIO, BytesIO
 from datetime import datetime
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple, Set
 import re
 
 # =============================================================================
@@ -48,7 +48,6 @@ INDICATOR_CODE_MAPPING = {
     'calc - RENOVACION': 'gen_parcela_cafe_area_renovacion_porcentaje'
 }
 
-# Comprehensive field mappings
 FIELD_PATTERNS = {
     'indicator_code': ['indicator_code', 'codigo variable', 'variable code', 'Codigo Variable', 'Variable code'],
     'questions_to_use': ['Questions to use', 'questions_to_use', 'Ejemplo de preguntas por usar'],
@@ -69,7 +68,6 @@ INVALID_CODES = [
 
 DEFAULT_WEIGHTS = {'weight_1': 2, 'weight_2': 2, 'weight_3': 1}
 
-# Business rules
 MIN_RELEVANCE_SCORE = 0.3
 MIN_REPLACE_SCORE = 0.6
 MIN_CODE_LENGTH = 3
@@ -128,7 +126,6 @@ def valid_indicator_code(code: str) -> bool:
     
     code_lower = code.lower().strip()
     
-    # Special case check first
     if 'codigo' in code_lower and 'variable' in code_lower:
         return False
     
@@ -146,6 +143,109 @@ def get_survey_name(event: Dict) -> str:
                    "2024_survey_en_0010g00001lQzcfAAC-3551826")
     except:
         return "2024_survey_en_0010g00001lQzcfAAC-3551826"
+
+def is_generic_indicator(code: str) -> bool:
+    """Check if indicator code is generic"""
+    if not code:
+        return False
+    return code.startswith('gen_') or code.startswith('calc_')
+
+def get_indicator_display_name(indicator_code: str) -> str:
+    """Get display name for indicator"""
+    for excel_code, model_code in INDICATOR_CODE_MAPPING.items():
+        if model_code == indicator_code:
+            return excel_code.upper()
+    return indicator_code.upper()
+
+# =============================================================================
+# GENERIC ALTERNATIVES FUNCTIONS
+# =============================================================================
+
+def extract_formula_concepts(formula: str) -> Set[str]:
+    """Tokenize a formula string into lowercase alphanumeric identifier tokens"""
+    if not formula:
+        return set()
+    return set(re.findall(r'\b[a-z0-9_]+\b', formula.lower()))
+
+def tokenize_code(code: str) -> Set[str]:
+    """Tokenize any code-like string into identifier tokens"""
+    return extract_formula_concepts(code)
+
+def extract_generics_from_model(requirements: Dict) -> List[Dict]:
+    """Extract generic indicators from model requirements"""
+    generics = []
+    
+    for code, reqs in requirements.items():
+        if is_generic_indicator(code):
+            # Extract formula tokens from requirements
+            formula_tokens = set()
+            underlying_questions = []
+            
+            for req in reqs:
+                if req.get('type') == 'single' and req.get('dax_name'):
+                    underlying_questions.append(req['dax_name'])
+                    formula_tokens.update(tokenize_code(req['dax_name']))
+                elif req.get('type') == 'either_or':
+                    for option in req.get('options', []):
+                        underlying_questions.append(option)
+                        formula_tokens.update(tokenize_code(option))
+            
+            generics.append({
+                'generic_code': code,
+                'underlying_questions': underlying_questions,
+                'formula_tokens': formula_tokens,
+                'display_name': get_indicator_display_name(code)
+            })
+    
+    logger.info(f"🔧 Extracted {len(generics)} generic indicators from model")
+    return generics
+
+def check_generic_alternatives(action_plan: List[Dict], generic_indicators: List[Dict]) -> List[Dict]:
+    """Check for generic alternatives and add them to action plan"""
+    enhanced = []
+    
+    for action in action_plan:
+        enhanced.append(action)
+        
+        if action['action'] in ('ADD', 'REPLACE'):
+            req = action['model_requirement']
+            req_tokens = tokenize_code(req)
+            suggested = action.get('suggested_sdf', '')
+            
+            generic_alternatives = []
+            
+            # Check if agent already suggested a generic (HIGH confidence)
+            if suggested.startswith(('gen_', 'calc_')):
+                for generic in generic_indicators:
+                    if generic['generic_code'] == suggested:
+                        generic_alternatives.append({
+                            'generic_code': suggested,
+                            'confidence': 'HIGH',
+                            'formula_tokens': generic['formula_tokens'],
+                            'underlying_questions': generic['underlying_questions'],
+                            'agent_found': True
+                        })
+                        break
+            
+            # Check other generics by token overlap (MEDIUM confidence)
+            for generic in generic_indicators:
+                if generic['generic_code'] == suggested:
+                    continue  # Already handled above
+                
+                overlap = req_tokens & generic['formula_tokens']
+                if len(overlap) / max(len(req_tokens), 1) >= MIN_RELEVANCE_SCORE:
+                    generic_alternatives.append({
+                        'generic_code': generic['generic_code'],
+                        'confidence': 'MEDIUM',
+                        'formula_tokens': generic['formula_tokens'],
+                        'underlying_questions': generic['underlying_questions'],
+                        'agent_found': False
+                    })
+            
+            if generic_alternatives:
+                enhanced[-1]['generic_alternatives'] = generic_alternatives
+    
+    return enhanced
 
 # =============================================================================
 # FILE OPERATIONS
@@ -229,11 +329,11 @@ def find_excel(bucket: str, survey_name: str) -> Optional[str]:
     return None
 
 # =============================================================================
-# DATA EXTRACTION (FIXED WITH COMPREHENSIVE PATTERNS)
+# DATA EXTRACTION
 # =============================================================================
 
 def extract_requirements(files: List[Dict], bucket: str) -> Tuple[Dict, Dict]:
-    """Extract model requirements and result columns - FIXED VERSION with comprehensive patterns"""
+    """Extract model requirements and result columns"""
     model_files = [f for f in files if f['file_type'] == 'INDICATORS_MODEL']
     if not model_files:
         logger.warning("No INDICATORS_MODEL file found")
@@ -277,22 +377,15 @@ def extract_requirements(files: List[Dict], bucket: str) -> Tuple[Dict, Dict]:
         if not code or code == '----':
             continue
         
-        # Extract questions
         if questions_text:
             requirements[code] = parse_questions(questions_text)
         
-        # Extract result columns
         if result_0 or result_50 or result_100:
             result_data[code] = {
                 'result_0': result_0,
                 'result_50': result_50,
                 'result_100': result_100
             }
-            if language == 'en' and result_100:
-                logger.info(f"🔍 FOUND result_100 for {code}: '{result_100}'")
-            elif language == 'en' and not result_100:
-                available_headers = [k for k in row.keys() if 'result' in k.lower() or '100' in str(k) or 'level' in k.lower() or 'sensitive' in k.lower()]
-                logger.info(f"🔍 Available result headers for {code}: {available_headers}")
     
     logger.info(f"✅ Extracted {len(requirements)} model requirements, {len(result_data)} result columns")
     return requirements, result_data
@@ -311,11 +404,36 @@ def parse_questions(text: str) -> List[Dict]:
                 'requirement': f"One of: {', '.join(options)}"
             })
         else:
-            questions.append({
-                'type': 'single',
-                'dax_name': part.strip(),
-                'requirement': part.strip()
-            })
+            sub_requirements = None
+            
+            delimiters_to_try = [
+                '\\r\\n',
+                '\r\n',
+                '\\n',
+                '\n',
+                ' \n ',
+                '\r',
+                '\\r',
+            ]
+            
+            for delimiter in delimiters_to_try:
+                if delimiter in part:
+                    sub_requirements = [req.strip() for req in part.split(delimiter) if req.strip()]
+                    if len(sub_requirements) > 1:
+                        logger.info(f"🔧 SPLIT: Found {len(sub_requirements)} requirements using delimiter '{repr(delimiter)}'")
+                        break
+            
+            if not sub_requirements or len(sub_requirements) == 1:
+                sub_requirements = [part.strip()]
+            
+            # Add each sub-requirement as individual question
+            for sub_req in sub_requirements:
+                if sub_req:
+                    questions.append({
+                        'type': 'single',
+                        'dax_name': sub_req,
+                        'requirement': sub_req
+                    })
     
     return questions
 
@@ -341,7 +459,6 @@ def extract_sdf_questions(files: List[Dict], bucket: str) -> List[Dict]:
             dax_name = get_field(row, ['DAX Name', 'dax_name', 'nombre DAX'])
         
         if text and dax_name:
-            # Get variable mappings
             mappings = [
                 row.get(f'Variable {var_num}', '').strip() 
                 for var_num in range(1, 6) 
@@ -388,7 +505,7 @@ def find_sheet(workbook):
     raise ValueError("INDICATORS sheet not found")
 
 def build_row(sheet, row_idx: int, headers: List) -> Optional[Dict]:
-    """Build row data from Excel with comprehensive mapping"""
+    """Build row data from Excel"""
     data = {}
     
     # Store ALL fields with result column mapping
@@ -398,7 +515,6 @@ def build_row(sheet, row_idx: int, headers: List) -> Optional[Dict]:
             original_header = str(header).strip()
             lower_header = original_header.lower()
             
-            # Store under multiple formats
             data[original_header] = value if value is not None else ''
             data[lower_header] = value if value is not None else ''
             
@@ -418,8 +534,6 @@ def build_row(sheet, row_idx: int, headers: List) -> Optional[Dict]:
                 'resultado 1 (100%)', 'muy sensible', 'adapta muy bien', 'nivel 3'
             ]):
                 data['result_100'] = value if value is not None else ''
-            
-            # Weight columns
             elif 'peso exposición 1' in lower_header or 'weight exposure 1' in lower_header:
                 data['weight_1'] = value if value is not None else ''
             elif 'peso exposición 2' in lower_header or 'weight exposure 2' in lower_header:
@@ -440,7 +554,7 @@ def build_row(sheet, row_idx: int, headers: List) -> Optional[Dict]:
     return data
 
 # =============================================================================
-# AGENT PROCESSING (ROBUST FROM OLD VERSION)
+# AGENT PROCESSING
 # =============================================================================
 
 def get_agent_suggestions(event: Dict) -> List[Dict]:
@@ -499,8 +613,6 @@ def parse_js_objects(raw_data: str) -> List[Dict]:
         content = content[1:-1]
     
     suggestions = []
-    
-    # Split by }, { to separate objects
     objects = []
     current_obj = ""
     brace_count = 0
@@ -515,7 +627,6 @@ def parse_js_objects(raw_data: str) -> List[Dict]:
                 objects.append(current_obj.strip())
                 current_obj = ""
     
-    # Add remaining content
     if current_obj.strip():
         objects.append(current_obj.strip())
     
@@ -536,7 +647,6 @@ def parse_single_js_object(obj_str: str) -> Dict:
     suggestion = {}
     
     try:
-        # Clean up
         content = obj_str.strip()
         if content.startswith(','):
             content = content[1:].strip()
@@ -545,10 +655,8 @@ def parse_single_js_object(obj_str: str) -> Dict:
         if not content.endswith('}'):
             content = content + '}'
         
-        # Remove braces
         content = content[1:-1].strip()
         
-        # Parse key=value pairs
         pairs = []
         current_pair = ""
         paren_count = 0
@@ -577,7 +685,6 @@ def parse_single_js_object(obj_str: str) -> Dict:
             
             i += 1
         
-        # Add last pair
         if current_pair.strip():
             pairs.append(current_pair.strip())
         
@@ -613,11 +720,9 @@ def normalize_suggestion(suggestion: Dict) -> Dict:
     """Normalize suggestion"""
     normalized = {}
     
-    # Core fields
     if suggestion.get('indicator_code'):
         normalized['indicator_code'] = str(suggestion['indicator_code']).strip()
     
-    # Missing requirement mapping
     missing_req = (suggestion.get('missing_requirement') or
                   suggestion.get('model_requirement') or 
                   suggestion.get('missing_model_requirement') or '')
@@ -653,11 +758,17 @@ def analyze_compliance(requirements: Dict, sdf_questions: List[Dict]) -> Dict:
                  for q in sdf_questions if q.get('dax_name')}
     
     analysis = {}
+    skipped_generic_count = 0
     
     for code, reqs in requirements.items():
+        if is_generic_indicator(code):
+            skipped_generic_count += 1
+            logger.info(f"⏭️ Skipping generic indicator: {code}")
+            continue
+            
         analysis[code] = check_indicator(code, reqs, sdf_lookup)
     
-    logger.info(f"✅ Compliance analysis completed for {len(analysis)} indicators")
+    logger.info(f"✅ Compliance analysis completed for {len(analysis)} indicators (skipped {skipped_generic_count} generic)")
     return analysis
 
 def check_indicator(code: str, reqs: List[Dict], sdf_lookup: Dict) -> Dict:
@@ -690,14 +801,14 @@ def check_requirement(req: Dict, sdf_lookup: Dict, matches: List, missing: List)
             matches.append({
                 'model_requirement': dax_name,
                 'sdf_question': sdf_lookup[dax_name.lower()],
-                'status': '✅ EXACT MATCH'
+                'status': 'EXACT MATCH'
             })
             return True
         else:
             missing.append({
                 'model_requirement': dax_name,
                 'requirement_text': req['requirement'],
-                'status': '❓ MISSING'
+                'status': 'MISSING'
             })
             return False
     
@@ -707,14 +818,14 @@ def check_requirement(req: Dict, sdf_lookup: Dict, matches: List, missing: List)
                 matches.append({
                     'model_requirement': req['requirement'],
                     'sdf_question': sdf_lookup[option.lower()],
-                    'status': f'✅ EITHER/OR MET ({option})'
+                    'status': f'EITHER/OR MET ({option})'
                 })
                 return True
         
         missing.append({
             'model_requirement': req['requirement'],
             'requirement_text': req['requirement'],
-            'status': '❓ EITHER/OR MISSING'
+            'status': 'EITHER/OR MISSING'
         })
         return False
     
@@ -751,7 +862,7 @@ def generate_summary(analysis: Dict) -> Dict:
     }
 
 # =============================================================================
-# ENHANCED PROCESSING
+# PROCESSING WITH AGENT SUGGESTIONS
 # =============================================================================
 
 def integrate_suggestions(analysis: Dict, suggestions: List[Dict]) -> Dict:
@@ -762,19 +873,30 @@ def integrate_suggestions(analysis: Dict, suggestions: List[Dict]) -> Dict:
     grouped = {}
     for suggestion in suggestions:
         code = suggestion.get('indicator_code', '')
-        if code:
+        if code and not is_generic_indicator(code):
             grouped.setdefault(code, []).append(suggestion)
     
-    enhanced = {}
+    logger.info(f"🤖 Grouped suggestions for {len(grouped)} indicators")
+    
+    result = {}
     
     for code, compliance in analysis.items():
-        enhanced[code] = dict(compliance)
-        enhanced[code]['action_plan'] = build_actions(
+        if is_generic_indicator(code):
+            continue
+            
+        result[code] = dict(compliance)
+        indicator_suggestions = grouped.get(code, [])
+        result[code]['action_plan'] = build_actions(
             compliance, 
-            grouped.get(code, [])
+            indicator_suggestions
         )
+        
+        if indicator_suggestions:
+            logger.info(f"🤖 {code}: {len(indicator_suggestions)} suggestions -> {len(result[code]['action_plan'])} actions")
+        elif compliance.get('missing_requirements'):
+            logger.info(f"⚠️ {code}: No agent suggestions for {len(compliance['missing_requirements'])} missing requirements")
     
-    return enhanced
+    return result
 
 def build_actions(compliance: Dict, suggestions: List[Dict]) -> List[Dict]:
     """Build action plan"""
@@ -795,6 +917,16 @@ def build_actions(compliance: Dict, suggestions: List[Dict]) -> List[Dict]:
         action = find_best_action(missing['model_requirement'], suggestions)
         if action:
             actions.append(action)
+        else:
+            # Add fallback action for unmatched requirements
+            actions.append({
+                'action': 'ADD',
+                'model_requirement': missing['model_requirement'],
+                'suggested_sdf': '',
+                'reasoning': 'Model requirement missing - no agent suggestion found',
+                'status': 'ADD TO SDF',
+                'agent_analyzed': False
+            })
     
     return actions
 
@@ -809,18 +941,44 @@ def find_best_action(requirement: str, suggestions: List[Dict]) -> Optional[Dict
     for suggestion in suggestions:
         agent_missing_req = suggestion.get('missing_requirement', '')
         
-        requirement_match = False
-        if agent_missing_req:
-            if (requirement.lower() == agent_missing_req.lower() or
-                requirement.lower() in agent_missing_req.lower() or
-                agent_missing_req.lower() in requirement.lower()):
-                requirement_match = True
+        if not agent_missing_req:
+            continue
             
-            # Component matching
-            if not requirement_match:
-                req_parts = set(part.strip().lower() for part in requirement.replace('_', ' ').split() if len(part.strip()) > 3)
-                agent_parts = set(part.strip().lower() for part in agent_missing_req.replace('_', ' ').split() if len(part.strip()) > 3)
-                if req_parts & agent_parts:
+        # EXACT MATCH (highest priority)
+        if requirement.strip() == agent_missing_req.strip():
+            logger.info(f"🎯 EXACT MATCH: {requirement} == {agent_missing_req}")
+            return {
+                'action': suggestion.get('action', 'ADD').upper(),
+                'model_requirement': requirement,
+                'suggested_sdf': suggestion.get('sdf_match', ''),
+                'score': suggestion.get('score', 1.0),
+                'reasoning': f"Agent suggested: {suggestion.get('reasoning', 'Agent recommendation')}",
+                'status': '🔄 REPLACE SUGGESTED' if suggestion.get('action', '').upper() == 'REPLACE' else '❓ ADD TO SDF',
+                'confidence': suggestion.get('confidence', 'MEDIUM'),
+                'agent_analyzed': True
+            }
+    
+    # FALLBACK: only if no exact match found
+    for suggestion in suggestions:
+        agent_missing_req = suggestion.get('missing_requirement', '')
+        
+        if not agent_missing_req:
+            continue
+            
+        requirement_match = False
+        
+        # Case-insensitive exact match
+        if requirement.lower().strip() == agent_missing_req.lower().strip():
+            requirement_match = True
+            logger.info(f"🔍 CASE-INSENSITIVE MATCH: {requirement} ~= {agent_missing_req}")
+        
+        if not requirement_match:
+            req_parts = set(part.strip().lower() for part in requirement.replace('_', ' ').split() if len(part.strip()) > 4)  # Increased threshold
+            agent_parts = set(part.strip().lower() for part in agent_missing_req.replace('_', ' ').split() if len(part.strip()) > 4)
+            
+            if req_parts and agent_parts:
+                similarity = len(req_parts & agent_parts) / len(req_parts | agent_parts)
+                if similarity >= 0.8:
                     requirement_match = True
         
         if requirement_match:
@@ -842,7 +1000,8 @@ def find_best_action(requirement: str, suggestions: List[Dict]) -> Optional[Dict
                 'score': best_score,
                 'reasoning': f"Agent suggested replacement: {reasoning}",
                 'status': '🔄 REPLACE SUGGESTED',
-                'confidence': best_suggestion.get('confidence', 'MEDIUM')
+                'confidence': best_suggestion.get('confidence', 'MEDIUM'),
+                'agent_analyzed': True
             }
         else:
             return {
@@ -850,10 +1009,12 @@ def find_best_action(requirement: str, suggestions: List[Dict]) -> Optional[Dict
                 'model_requirement': requirement,
                 'suggested_sdf': sdf_match if sdf_match else '',
                 'score': best_score,
-                'reasoning': f"Model requirement missing. {reasoning if reasoning else 'Must be added to achieve compliance'}",
-                'status': '❓ ADD TO SDF'
+                'reasoning': f"Agent suggested: {reasoning}" if reasoning else "Agent recommendation",
+                'status': '❓ ADD TO SDF',
+                'agent_analyzed': True
             }
     
+    logger.info(f"❌ NO MATCH: No agent suggestion found for requirement: {requirement}")
     return None
 
 def get_existing_mappings(indicator_code: str, sdf_questions: List[Dict]) -> List[Dict]:
@@ -892,26 +1053,40 @@ def get_variations(code: str) -> List[str]:
     
     return variations
 
-def build_enhanced_indicators(enhanced_analysis: Dict, existing: List[Dict],
-                            result_data: Dict, sdf_questions: List[Dict]) -> List[Dict]:
-    """Build enhanced indicators for Excel"""
+def build_indicators(analysis: Dict, existing: List[Dict],
+                    result_data: Dict, sdf_questions: List[Dict],
+                    requirements: Dict) -> List[Dict]:
+    """Build indicators for Excel with generic alternatives"""
     indicators = []
     existing_lookup = {ind.get('indicator_code', ''): ind for ind in existing}
     
-    for code, compliance in enhanced_analysis.items():
-        indicator = build_indicator(code, compliance, existing_lookup, result_data, sdf_questions)
+    # Extract generic indicators from model requirements
+    generic_indicators = extract_generics_from_model(requirements)
+    
+    for code, compliance in analysis.items():
+        if is_generic_indicator(code):
+            continue
+            
+        indicator = build_indicator(code, compliance, existing_lookup, 
+                                  result_data, sdf_questions, generic_indicators)
         indicators.append(indicator)
     
-    logger.info(f"📋 Built {len(indicators)} enhanced indicators")
+    # Add generic indicators
+    for code in existing_lookup.keys():
+        if is_generic_indicator(code):
+            generic_indicator = build_generic_indicator(code, existing_lookup, result_data)
+            indicators.append(generic_indicator)
+    
+    logger.info(f"📋 Built {len(indicators)} indicators")
     return indicators
 
 def build_indicator(code: str, compliance: Dict, existing_lookup: Dict,
-                   result_data: Dict, sdf_questions: List[Dict]) -> Dict:
-    """Build single enhanced indicator with IMPROVED result column population"""
+                   result_data: Dict, sdf_questions: List[Dict], 
+                   generic_indicators: List[Dict]) -> Dict:
+    """Build single indicator"""
     existing = existing_lookup.get(code, {})
     indicator = dict(existing)
     
-    # Add compliance info
     indicator['compliance_status'] = compliance['status']
     indicator['compliance_score'] = compliance['compliance_score']
     
@@ -924,34 +1099,206 @@ def build_indicator(code: str, compliance: Dict, existing_lookup: Dict,
             
             if model_value and (not existing_value or str(existing_value).strip() in ['', 'None', 'null']):
                 indicator[col_key] = model_value
-                if col_key == 'result_100':
-                    logger.info(f"✅ Updated {col_key} for {code}: '{model_value}'")
-            elif col_key == 'result_100' and not model_value:
-                logger.info(f"⚠️ No model {col_key} data for {code}")
-    else:
-        logger.info(f"⚠️ No model result data found for indicator: {code}")
     
     for col_key in ['result_0', 'result_50', 'result_100']:
         if not indicator.get(col_key) or str(indicator.get(col_key)).strip() in ['', 'None', 'null']:
             fallback_value = get_best_result_value(indicator, col_key)
             if fallback_value:
                 indicator[col_key] = fallback_value
-                if col_key == 'result_100':
-                    logger.info(f"✅ Fallback {col_key} for {code}: '{fallback_value}'")
     
-    # Build SDF questions and notes
+    # Get existing SDF mappings
     mappings = get_existing_mappings(code, sdf_questions)
-    indicator['sdf_questions_list'] = build_sdf_list(mappings, compliance.get('action_plan', []))
-    indicator['notes'] = build_notes(compliance, indicator['sdf_questions_list'])
+    
+    # Add generic alternatives
+    original_action_plan = compliance.get('action_plan', [])
+    action_plan_with_generics = check_generic_alternatives(original_action_plan, generic_indicators)
+    
+    # Build SDF list and notes
+    indicator['sdf_questions_list'] = build_sdf_list(mappings, action_plan_with_generics)
+    indicator['notes'] = build_notes(compliance, action_plan_with_generics)
     
     indicator['display_indicator_code'] = existing.get('excel_indicator_code', code)
     apply_weights(indicator)
     
     return indicator
 
+def build_generic_indicator(code: str, existing_lookup: Dict, result_data: Dict) -> Dict:
+    """Build generic indicator with empty notes"""
+    existing = existing_lookup.get(code, {})
+    indicator = dict(existing)
+    
+    indicator['notes'] = ""
+    indicator['compliance_status'] = 'GENERIC'
+    indicator['compliance_score'] = None
+    
+    if code in result_data:
+        model_results = result_data[code]
+        for col_key in ['result_0', 'result_50', 'result_100']:
+            model_value = model_results.get(col_key)
+            if model_value and not indicator.get(col_key):
+                indicator[col_key] = model_value
+    
+    indicator['display_indicator_code'] = existing.get('excel_indicator_code', code)
+    apply_weights(indicator)
+    
+    return indicator
+
+def build_notes(compliance: Dict, action_plan: List[Dict]) -> str:
+    """Build compliance notes"""
+    indicator_code = compliance.get('indicator_code', '')
+    
+    if is_generic_indicator(indicator_code):
+        return ""
+    
+    notes_parts = []
+    
+    # Categorize actions
+    seems_covered = [a for a in action_plan if a['action'] == 'KEEP' and ('EXACT MATCH' in a.get('status', '') or 'EITHER/OR MET' in a.get('status', ''))]
+    needs_mapping = [a for a in action_plan if a['action'] == 'KEEP' and 'SEEMS CORRECT' in a.get('status', '')]
+    agent_replacements = [a for a in action_plan if a['action'] == 'REPLACE' and a.get('agent_analyzed', False)]
+    agent_additions = [a for a in action_plan if a['action'] == 'ADD' and a.get('agent_analyzed', False)]
+    need_creation = [a for a in action_plan if a['action'] == 'ADD' and not a.get('agent_analyzed', False) and not a.get('generic_alternatives')]
+    actions_with_generics = [a for a in action_plan if a.get('generic_alternatives')]
+    
+    indicator_name = get_indicator_display_name(indicator_code)
+    
+    # ✅ SEEMS COVERED CORRECTLY
+    if seems_covered:
+        notes_parts.extend([
+            "✅SEEMS COVERED CORRECTLY",
+            f"All CV Model questions for this indicator were found in the SDF and already correctly mapped"
+        ])
+        for action in seems_covered:
+            notes_parts.append(f"\t•\t{action['model_requirement']}")
+        notes_parts.append("")
+    
+    # 🔗 QUESTIONS FOUND, MAPPING NEEDED
+    if needs_mapping:
+        notes_parts.extend([
+            "🔗QUESTIONS FOUND, MAPPING NEEDED",
+            f"All CV Model questions for this indicator were found in the SDF, but they still need to be mapped. The DBI Advisor should fill in the Variable column in the SDF by selecting [{indicator_name}] for the following questions"
+        ])
+        for action in needs_mapping:
+            notes_parts.append(f"\t•\t{action.get('current_sdf', action['model_requirement'])}")
+        notes_parts.append("")
+    
+    # 🤖 AGENT ANALYSIS
+    if agent_replacements or agent_additions:
+        all_agent_analyzed = agent_replacements + agent_additions
+        
+        notes_parts.extend([
+            "🤖AGENT ANALYSIS",
+            "The SDF does not include all questions needed to accurately measure this indicator, but some existing questions could be replaced by more precise questions to align with the model",
+            ""
+        ])
+        
+        for action in all_agent_analyzed:
+            model_req = action['model_requirement']
+            suggested = action.get('suggested_sdf', '')
+            reasoning = action.get('reasoning', '').replace('Agent suggested replacement: ', '').replace('Agent suggested: ', '')
+            
+            if suggested:
+                notes_parts.append(f"{model_req} is missing; AGENT FOUND {suggested}")
+                if reasoning:
+                    notes_parts.append(reasoning)
+                notes_parts.append("")
+        
+        if agent_replacements:
+            first_action = agent_replacements[0]
+            model_req = first_action['model_requirement']
+            suggested = first_action.get('suggested_sdf', '')
+            confidence = first_action.get('confidence', 'MEDIUM')
+            score = first_action.get('score', 0)
+            
+            if suggested.startswith('gen_') or suggested.startswith('calc_'):
+                notes_parts.append(f"RECOMMENDATION: ACRA Advisor should evaluate if {model_req} can be calculated using the generic indicator {suggested}. If that is not possible, {model_req} should be added to the SDF. Advise the DBI Advisor on which approach is most suitable so the DBI Advisor can update the SDF accordingly, and fill in the Variable column in the SDF by selecting [{indicator_name}]")
+            else:
+                notes_parts.append(f"RECOMMENDATION: ACRA Advisor should evaluate if {suggested} can replace {model_req} in the SDF. If that is not possible, {model_req} should be added to the SDF. Advise the DBI Advisor on which approach is most suitable so the DBI Advisor can update the SDF accordingly, and fill in the Variable column in the SDF by selecting [{indicator_name}]")
+            
+            notes_parts.append("")
+            notes_parts.append(f"(Confidence: {confidence}, Score: {score:.0%})")
+        elif agent_additions:
+            notes_parts.append("RECOMMENDATION: The missing requirements should be added to the SDF as new questions.")
+        
+        notes_parts.append("")
+    
+    # RECOMMENDED GENERIC ALTERNATIVES
+    if actions_with_generics:
+        unique_generics = {}
+        for action in actions_with_generics:
+            generic_alts = action.get('generic_alternatives', [])
+            for alt in generic_alts:
+                generic_code = alt['generic_code']
+                confidence = alt['confidence']
+                underlying_questions = alt.get('underlying_questions', [])
+                
+                if generic_code not in unique_generics:
+                    unique_generics[generic_code] = {
+                        'confidence': confidence,
+                        'requirements_count': len(underlying_questions)
+                    }
+        
+        if unique_generics:
+            notes_parts.extend([
+                "RECOMMENDED GENERIC ALTERNATIVES",
+                "These generic calculations include the exact requirements needed for this indicator:"
+            ])
+            
+            for generic_code, info in unique_generics.items():
+                req_count = info['requirements_count']
+                confidence = info['confidence']
+                notes_parts.append(f"  • {generic_code} ({confidence} confidence) - Covers {req_count} requirements")
+            
+            notes_parts.extend([
+                "",
+                "Note: ACRA expert needs to check the calculations of the generic alternatives",
+                "",
+                "💡 RECOMMENDATION: Consider generic calculation as it provides better coverage of requirements",
+                ""
+            ])
+    
+    # ⏸️ AGENT DID NOT ANALYZE
+    if need_creation:
+        notes_parts.extend([
+            "⏸️AGENT DID NOT ANALYZE",
+        ])
+        for action in need_creation:
+            requirements = action['model_requirement'].split('\n')
+            for req in requirements:
+                if req.strip():
+                    notes_parts.append(f"\t•\t{req.strip()}")
+        notes_parts.append("")
+    
+    # Build summary
+    covered_count = len(seems_covered)
+    mapping_count = len(needs_mapping)
+    replacement_count = len(agent_replacements)
+    agent_creation_count = len(agent_additions)
+    generic_count = len([a for a in actions_with_generics])
+    manual_count = len(need_creation)
+    
+    if any([covered_count, mapping_count, replacement_count, agent_creation_count, generic_count, manual_count]):
+        summary_parts = []
+        if covered_count > 0:
+            summary_parts.append(f"{covered_count} Seems Covered Correctly")
+        if mapping_count > 0:
+            summary_parts.append(f"{mapping_count} Need Mapping")
+        if replacement_count > 0:
+            summary_parts.append(f"{replacement_count} Should be evaluated for replacement or creation")
+        if agent_creation_count > 0:
+            summary_parts.append(f"{agent_creation_count} Need Creation")
+        if generic_count > 0:
+            unique_count = len(unique_generics) if 'unique_generics' in locals() else generic_count
+            summary_parts.append(f"{unique_count} Have Generic Alternatives")
+        if manual_count > 0:
+            summary_parts.append(f"{manual_count} Need Manual Review")
+        
+        notes_parts.append(f"SUMMARY: {', '.join(summary_parts)}")
+    
+    return '\n'.join(notes_parts)
+
 def get_best_result_value(indicator: Dict, col_key: str) -> Optional[str]:
     """Get best available result value"""
-    # Primary source
     value = indicator.get(col_key)
     if value and str(value).strip() and str(value) not in ['None', 'null', '']:
         return str(value)
@@ -994,7 +1341,6 @@ def build_sdf_list(mappings: List[Dict], actions: List[Dict]) -> str:
     """Build SDF questions list"""
     lines = [m['dax_name'] for m in mappings]
     
-    # Add suggestions
     existing_names = {m['dax_name'] for m in mappings}
     for action in actions:
         if action.get('action') == 'ADD':
@@ -1004,95 +1350,12 @@ def build_sdf_list(mappings: List[Dict], actions: List[Dict]) -> str:
     
     return '\n'.join(lines) if lines else "No SDF questions mapped to this indicator"
 
-def build_notes(compliance: Dict, sdf_list: str) -> str:
-    """Build compliance notes"""
-    notes_parts = []
-    
-    # Show exact matches
-    exact_matches = compliance.get('exact_matches', [])
-    if exact_matches:
-        already_mapped = [m for m in exact_matches if m['model_requirement'] in sdf_list]
-        needs_mapping = [m for m in exact_matches if m['model_requirement'] not in sdf_list]
-        
-        if already_mapped:
-            notes_parts.extend([
-                "✅ PERFECT SITUATION:",
-                "Questions already mapped and meet indicator model requirements"
-            ])
-            for match in already_mapped:
-                notes_parts.append(f"   • {match['model_requirement']}")
-        
-        if needs_mapping:
-            if already_mapped:
-                notes_parts.append("\n🔗 NEEDS SIMPLE MAPPING:")
-            else:
-                notes_parts.append("🔗 NEEDS SIMPLE MAPPING:")
-            notes_parts.append("Questions exist in SDF but need to be mapped to this indicator")
-            for match in needs_mapping:
-                notes_parts.append(f"   • {match['model_requirement']}")
-    
-    # Show missing requirements
-    action_plan = compliance.get('action_plan', [])
-    missing_actions = [a for a in action_plan if a['action'] in ['REPLACE', 'ADD']]
-    
-    if missing_actions:
-        has_agent = any('Agent' in action.get('reasoning', '') for action in missing_actions)
-        
-        if has_agent:
-            notes_parts.extend([
-                "\n🤖 AGENT ANALYZED:",
-                "Existing questions don't meet indicator model requirements, but agent found alternatives",
-                ""
-            ])
-        else:
-            notes_parts.extend([
-                "\n⏸️ AGENT DIDN'T ANALYZE:",
-                "Missing requirements need to be added manually",
-                ""
-            ])
-        
-        for action in missing_actions:
-            if action['action'] == 'REPLACE':
-                notes_parts.extend([
-                    f"• MISSING: {action['model_requirement']}",
-                    f"  AGENT FOUND: {action['suggested_sdf']}",
-                    f"  AGENT ANALYSIS: {action['reasoning']}",
-                    f"  RECOMMENDATION: Use {action['suggested_sdf']} as replacement "
-                    f"(Confidence: {action.get('confidence', 'MEDIUM')}, Score: {action.get('score', 0):.0%})",
-                    ""
-                ])
-            elif action['action'] == 'ADD':
-                notes_parts.append(f"• MISSING: {action['model_requirement']}")
-                if 'Agent' in action.get('reasoning', ''):
-                    if action.get('suggested_sdf'):
-                        notes_parts.extend([
-                            f"  AGENT FOUND: {action['suggested_sdf']} (similar but not exact)",
-                            f"  AGENT ANALYSIS: {action['reasoning']}",
-                            f"  RECOMMENDATION: Create exact question or use similar one"
-                        ])
-                    else:
-                        notes_parts.extend([
-                            f"  AGENT ANALYSIS: {action['reasoning']}",
-                            f"  AGENT RESULT: No suitable alternatives found",
-                            f"  RECOMMENDATION: Must create new question"
-                        ])
-                    notes_parts.append("")
-    
-    # Summary
-    if action_plan and any('Agent' in action.get('reasoning', '') for action in action_plan):
-        keep = len([a for a in action_plan if a['action'] == 'KEEP'])
-        replace = len([a for a in action_plan if a['action'] == 'REPLACE'])
-        add = len([a for a in action_plan if a['action'] == 'ADD'])
-        notes_parts.append(f"SUMMARY: {keep} Perfect, {replace} Can Replace, {add} Need Creation")
-    
-    return '\n'.join(notes_parts)
-
 # =============================================================================
 # EXCEL OPERATIONS
 # =============================================================================
 
 def create_excel(survey_name: str, indicators: List[Dict], bucket: str) -> Dict:
-    """Create enhanced Excel"""
+    """Create Excel file"""
     session_id = f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{str(uuid.uuid4())[:8]}"
     
     excel_key = find_excel(bucket, survey_name)
@@ -1165,49 +1428,36 @@ def map_columns(sheet) -> Dict:
     return columns
 
 def update_row(sheet, row_idx: int, indicator: Dict, columns: Dict):
-    """Update single row with enhanced result column handling"""
+    """Update single row"""
     if 'sdf_questions' in columns:
         update_cell(sheet, row_idx, columns['sdf_questions'], indicator.get('sdf_questions_list', ''))
     
     if 'notes' in columns:
         notes_value = indicator.get('notes', '')
         update_cell(sheet, row_idx, columns['notes'], notes_value)
-        # Set column width
+        
         if notes_value:
             notes_col_letter = sheet.cell(row=1, column=columns['notes']).column_letter
-            if sheet.column_dimensions[notes_col_letter].width is None or sheet.column_dimensions[notes_col_letter].width < 50:
-                sheet.column_dimensions[notes_col_letter].width = 50
+            sheet.column_dimensions[notes_col_letter].width = 80
+            
+            lines = notes_value.count('\n') + 1
+            estimated_wrapped_lines = max(lines, len(notes_value) // 80 + 1)
+            height = max(estimated_wrapped_lines * 20, 120)
+            sheet.row_dimensions[row_idx].height = height
     
     for col_key in ['result_0', 'result_50', 'result_100']:
         if col_key in columns:
-            # Try primary value first
             value = indicator.get(col_key)
-            
-            # If no primary value, try fallback
             if not value or str(value).strip() in ['', 'None', 'null']:
                 value = get_best_result_value(indicator, col_key)
-            
-            # Update if we have a value
             if value and str(value).strip() and str(value) not in ['None', 'null', '']:
                 update_cell(sheet, row_idx, columns[col_key], str(value))
-                if col_key == 'result_100':  # DEBUG logging for result_100
-                    logger.info(f"📝 EXCEL UPDATE {col_key} row {row_idx}: '{value}'")
-            elif col_key == 'result_100':  # DEBUG: log when we don't update result_100
-                logger.info(f"⚠️ NO UPDATE {col_key} row {row_idx}: no valid value found")
     
-    # Update weight columns
     for col_key in ['weight_1', 'weight_2', 'weight_3']:
         if col_key in columns:
             value = indicator.get(col_key, DEFAULT_WEIGHTS.get(col_key))
             if value:
                 sheet.cell(row=row_idx, column=columns[col_key]).value = float(value)
-    
-    # Set row height
-    notes_lines = indicator.get('notes', '').count('\n') + 1
-    sdf_lines = indicator.get('sdf_questions_list', '').count('\n') + 1
-    max_lines = max(notes_lines, sdf_lines, 4)
-    height = max(max_lines * 18, 90)
-    sheet.row_dimensions[row_idx].height = height
 
 def update_cell(sheet, row_idx: int, col_idx: int, value: str):
     """Update cell with alignment"""
@@ -1261,6 +1511,9 @@ def handle_analyze(survey_name: str, requirements: Dict, sdf_questions: List[Dic
     summary_for_agent = {}
     
     for code, compliance in analysis.items():
+        if is_generic_indicator(code):
+            continue
+            
         summary_for_agent[code] = {
             'status': compliance['status'],
             'compliance_score': compliance['compliance_score'],
@@ -1315,8 +1568,8 @@ def handle_generate(event: Dict, survey_name: str, requirements: Dict,
     suggestions = get_agent_suggestions(event)
     
     analysis = analyze_compliance(requirements, sdf_questions)
-    enhanced = integrate_suggestions(analysis, suggestions)
-    indicators = build_enhanced_indicators(enhanced, existing, result_data, sdf_questions)
+    with_suggestions = integrate_suggestions(analysis, suggestions)
+    indicators = build_indicators(with_suggestions, existing, result_data, sdf_questions, requirements)
     excel_info = create_excel(survey_name, indicators, bucket)
     
     return {
@@ -1324,7 +1577,7 @@ def handle_generate(event: Dict, survey_name: str, requirements: Dict,
         "approach": "model_first_compliance",
         "summary": {
             "total_indicators": len(indicators),
-            "compliance_summary": generate_summary(enhanced),
+            "compliance_summary": generate_summary(with_suggestions),
             "agent_suggestions_processed": len(suggestions),
             "description": "Model-first compliance analysis with action recommendations"
         },
@@ -1357,7 +1610,7 @@ def build_response(event: Dict, result: Dict) -> Dict:
 
 def handler(event, context):
     """Main Lambda handler"""
-    logger.info("🚀 MODEL-FIRST COMPLIANCE ANALYZER - FIXED VERSION")
+    logger.info("🚀 SURVEY ANALYSIS")
     
     survey_name = get_survey_name(event)
     bucket = os.environ.get('S3_BUCKET')
@@ -1372,7 +1625,6 @@ def handler(event, context):
         
         language = detect_language(files)
         
-        # Extract data
         sdf_questions = extract_sdf_questions(files, bucket)
         existing = extract_indicators(bucket, survey_name)
         requirements, result_data = extract_requirements(files, bucket)
@@ -1380,7 +1632,6 @@ def handler(event, context):
         logger.info(f"📊 Data extracted: {len(requirements)} model requirements, "
                    f"{len(sdf_questions)} SDF questions, {len(existing)} indicators")
         
-        # Route request
         if api_path == "/analyze":
             result = handle_analyze(survey_name, requirements, sdf_questions, existing, result_data)
         elif api_path == "/generate":

@@ -9,7 +9,7 @@ resource "aws_apprunner_service" "dbi_agents" {
 
   source_configuration {
     image_repository {
-      image_identifier      = "${data.aws_caller_identity.current.account_id}.dkr.ecr.${var.aws_region}.amazonaws.com/dbi-agents-app:dbi-agents-dev-eb90bf7c"
+      image_identifier      = "${data.aws_caller_identity.current.account_id}.dkr.ecr.${var.aws_region}.amazonaws.com/dbi-agents-app:dev-DBI-AGENTS-cbfa68cb5f2205d4e9aa9f09c25de35d3b76843d8fbb02d6853338af6211c70c"
       image_repository_type = "ECR"
       
       image_configuration {
