@@ -3,8 +3,7 @@ module "dbi_agents_acra_agent" {
 
   agent_name       = "dbi-agents-acra-agent"
   environment      = terraform.workspace
-  foundation_model = "arn:aws:bedrock:${var.aws_region}:${data.aws_caller_identity.current.account_id}:inference-profile/eu.anthropic.claude-3-7-sonnet-20250219-v1:0"
-  #foundation_model = "arn:aws:bedrock:${var.aws_region}:${data.aws_caller_identity.current.account_id}:inference-profile/eu.anthropic.claude-3-haiku-20240307-v1:0"  
+  foundation_model = "arn:aws:bedrock:${var.aws_region}:${data.aws_caller_identity.current.account_id}:inference-profile/eu.anthropic.claude-sonnet-4-20250514-v1:0"  
   description      = "ACRA Agent specialized in SDF processing and indicator compliance"
   create_alias     = true
   alias_name = "dbi-agents-acra-agent-${terraform.workspace}"
@@ -174,10 +173,10 @@ EOT
   knowledge_base_arn = aws_bedrockagent_knowledge_base.dbi_agents_knowledge_base.arn
 
   model_resources = [
-    "arn:aws:bedrock:*::foundation-model/anthropic.claude-3-haiku-20240307-v1:0",
-    "arn:aws:bedrock:*::foundation-model/eu.anthropic.claude-3-haiku-20240307-v1:0", 
-    "arn:aws:bedrock:${var.aws_region}:${data.aws_caller_identity.current.account_id}:inference-profile/eu.anthropic.claude-3-haiku-20240307-v1:0",
-    "arn:aws:bedrock:${var.aws_region}:${data.aws_caller_identity.current.account_id}:application-inference-profile/eu.anthropic.claude-3-haiku-20240307-v1:0",
+    "arn:aws:bedrock:*::foundation-model/anthropic.claude-sonnet-4-20250514-v1:0",
+    "arn:aws:bedrock:*::foundation-model/eu.anthropic.claude-sonnet-4-20250514-v1:0", 
+    "arn:aws:bedrock:${var.aws_region}:${data.aws_caller_identity.current.account_id}:inference-profile/eu.anthropic.claude-sonnet-4-20250514-v1:0",
+    "arn:aws:bedrock:${var.aws_region}:${data.aws_caller_identity.current.account_id}:application-inference-profile/eu.anthropic.claude-sonnet-4-20250514-v1:0",
     "arn:aws:bedrock:*::foundation-model/anthropic.claude-3-7-sonnet-20250219-v1:0",
     "arn:aws:bedrock:*::foundation-model/eu.anthropic.claude-3-7-sonnet-20250219-v1:0", 
     "arn:aws:bedrock:${var.aws_region}:${data.aws_caller_identity.current.account_id}:inference-profile/eu.anthropic.claude-3-7-sonnet-20250219-v1:0",
@@ -403,10 +402,10 @@ resource "aws_iam_policy" "survey_analyzer" {
           "bedrock:InvokeModelWithResponseStream"
         ]
         Resource = [
-          "arn:aws:bedrock:*::foundation-model/anthropic.claude-3-haiku-20240307-v1:0",
-          "arn:aws:bedrock:*::foundation-model/eu.anthropic.claude-3-haiku-20240307-v1:0", 
-          "arn:aws:bedrock:eu-central-1:195275667204:inference-profile/eu.anthropic.claude-3-haiku-20240307-v1:0",
-          "arn:aws:bedrock:eu-central-1:195275667204:application-inference-profile/eu.anthropic.claude-3-haiku-20240307-v1:0",
+          "arn:aws:bedrock:*::foundation-model/anthropic.claude-sonnet-4-20250514-v1:0",
+          "arn:aws:bedrock:*::foundation-model/eu.anthropic.claude-sonnet-4-20250514-v1:0", 
+          "arn:aws:bedrock:${var.aws_region}:${data.aws_caller_identity.current.account_id}:inference-profile/eu.anthropic.claude-sonnet-4-20250514-v1:0",
+          "arn:aws:bedrock:${var.aws_region}:${data.aws_caller_identity.current.account_id}:application-inference-profile/eu.anthropic.claude-sonnet-4-20250514-v1:0",
           "arn:aws:bedrock:*::foundation-model/anthropic.claude-3-7-sonnet-20250219-v1:0",
           "arn:aws:bedrock:*::foundation-model/eu.anthropic.claude-3-7-sonnet-20250219-v1:0", 
           "arn:aws:bedrock:${var.aws_region}:${data.aws_caller_identity.current.account_id}:inference-profile/eu.anthropic.claude-3-7-sonnet-20250219-v1:0",
@@ -535,10 +534,12 @@ resource "aws_bedrockagent_agent_action_group" "acra_survey_analyzer" {
       info = {
         title   = "Survey Analyzer API"
         version = "1.0.0"
+        description = "API for analyzing survey files and generating enhanced Excel files with compliance suggestions"
       }
       paths = {
         "/analyze" = {
           post = {
+            summary = "Analyze survey files and extract indicators"
             description = "Analyze survey files and get indicators with SDF data for agent analysis"
             operationId = "analyzeSurvey"
             requestBody = {
@@ -566,12 +567,57 @@ resource "aws_bedrockagent_agent_action_group" "acra_survey_analyzer" {
                     schema = {
                       type = "object"
                       properties = {
+                        survey_name = {
+                          type = "string"
+                          description = "Survey identifier"
+                        }
+                        approach = {
+                          type = "string"
+                          description = "Analysis approach used"
+                        }
                         data_for_agent = {
                           type = "object"
                           properties = {
-                            indicators_needing_suggestions = {
+                            compliance_analysis = {
+                              type = "object"
+                              description = "Compliance analysis results per indicator"
+                              additionalProperties = {
+                                type = "object"
+                                properties = {
+                                  status = {
+                                    type = "string"
+                                    enum = ["FULLY_COMPLIANT", "PARTIALLY_COMPLIANT", "NON_COMPLIANT"]
+                                    description = "Compliance status"
+                                  }
+                                  exact_matches = {
+                                    type = "array"
+                                    description = "Exact matches found"
+                                    items = {
+                                      type = "object"
+                                      properties = {
+                                        model_requirement = { type = "string" }
+                                        status = { type = "string" }
+                                      }
+                                    }
+                                  }
+                                  missing_requirements = {
+                                    type = "array"
+                                    description = "Missing requirements that need action"
+                                    items = {
+                                      type = "object"
+                                      properties = {
+                                        model_requirement = { type = "string" }
+                                        requirement_text = { type = "string" }
+                                        status = { type = "string" }
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                            missing_requirements_needing_suggestions = {
                               type = "array"
-                              description = "Priority indicators that need semantic suggestions"
+                              description = "Priority requirements that need semantic suggestions"
                               items = {
                                 type = "object"
                                 properties = {
@@ -579,36 +625,17 @@ resource "aws_bedrockagent_agent_action_group" "acra_survey_analyzer" {
                                     type = "string"
                                     description = "Indicator code (e.g., sensitivity - AGE)"
                                   }
-                                  indicator_type = { 
+                                  missing_requirement = {
                                     type = "string"
-                                    description = "Type: sensitivity, adaptation, exposure"
+                                    description = "Specific missing requirement"
                                   }
-                                  template_questions = { 
-                                    type = "array"
-                                    description = "Template questions that need SDF matches"
-                                    items = { type = "string" }
-                                  }
-                                  current_mappings = {
-                                    type = "array"
-                                    description = "Currently mapped SDF question names"
-                                    items = { type = "string" }
-                                  }
-                                  current_dax_names = {
-                                    type = "array"
-                                    description = "Currently mapped DAX names to avoid duplicates"
-                                    items = { type = "string" }
-                                  }
-                                  variable = { 
+                                  requirement_text = {
                                     type = "string"
-                                    description = "Indicator variable name"
-                                  }
-                                  context = {
-                                    type = "string"
-                                    description = "Indicator context or domain"
+                                    description = "Human-readable requirement text"
                                   }
                                   status = { 
                                     type = "string"
-                                    description = "Current status: MISSING, MATCH, etc."
+                                    description = "Current status: NEEDS ACTION"
                                   }
                                 }
                               }
@@ -631,20 +658,73 @@ resource "aws_bedrockagent_agent_action_group" "acra_survey_analyzer" {
                                     type = "string"
                                     description = "Real DAX name (e.g., average_age_productive_coffee_plants)"
                                   }
+                                  response_type = {
+                                    type = "string"
+                                    description = "Type of response expected"
+                                  }
+                                  domain = {
+                                    type = "string"
+                                    description = "Question domain (producer/parcel)"
+                                  }
                                 }
                               }
                             }
-                            mapped_questions_to_exclude = {
-                              type = "array"
-                              description = "DAX names already mapped to avoid duplicates"
-                              items = { type = "string" }
-                            }
-                            approach_description = {
+                            compliance_summary = {
                               type = "string"
-                              description = "Explanation of the agent SDF analysis approach"
+                              description = "Summary of compliance analysis"
                             }
                           }
                         }
+                        compliance_analysis = {
+                          type = "object"
+                          properties = {
+                            summary = { type = "string" }
+                            detailed_compliance = { type = "object" }
+                            missing_requirements_count = { type = "integer" }
+                          }
+                        }
+                        processing_status = {
+                          type = "string"
+                          enum = ["ready_for_compliance_agent_analysis", "failed"]
+                          description = "Processing status"
+                        }
+                      }
+                      required = ["survey_name", "processing_status"]
+                    }
+                  }
+                }
+              }
+              "400" = {
+                description = "Bad request - invalid survey name or missing parameters"
+                content = {
+                  "application/json" = {
+                    schema = {
+                      type = "object"
+                      properties = {
+                        error = { type = "string" }
+                        processing_status = { 
+                          type = "string"
+                          enum = ["failed"]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+              "500" = {
+                description = "Internal server error"
+                content = {
+                  "application/json" = {
+                    schema = {
+                      type = "object"
+                      properties = {
+                        survey_name = { type = "string" }
+                        error = { type = "string" }
+                        processing_status = { 
+                          type = "string"
+                          enum = ["failed"]
+                        }
+                        approach = { type = "string" }
                       }
                     }
                   }
@@ -655,6 +735,7 @@ resource "aws_bedrockagent_agent_action_group" "acra_survey_analyzer" {
         }
         "/generate" = {
           post = {
+            summary = "Generate enhanced Excel file with compliance suggestions"
             description = "Generate enhanced Excel file with agent semantic suggestions from SDF analysis"
             operationId = "generateSurvey"
             requestBody = {
@@ -679,36 +760,44 @@ resource "aws_bedrockagent_agent_action_group" "acra_survey_analyzer" {
                               type = "string"
                               description = "Target indicator code (e.g., sensitivity - AGE)"
                             }
-                            template_question = {
+                            missing_requirement = {
                               type = "string"
-                              description = "Original template question that needed a match"
+                              description = "Specific missing requirement"
                             }
-                            match_question = {
+                            action = {
                               type = "string"
-                              description = "Matched SDF question text from CSV analysis"
+                              enum = ["REPLACE", "ADD"]
+                              description = "Action to take - REPLACE existing SDF question or ADD new model question"
                             }
-                            code = {
+                            sdf_match = {
                               type = "string"
-                              description = "Exact SDF question code from CSV data (e.g., 051020)"
-                            }
-                            dax = {
-                              type = "string"
-                              description = "Exact DAX name from SDF CSV data (e.g., average_age_productive_coffee_plants)"
-                            }
-                            score = {
-                              type = "number"
-                              description = "Semantic similarity score (0-1) determined by agent"
+                              description = "SDF question DAX name if action is REPLACE, empty if action is ADD"
                             }
                             confidence = {
                               type = "string"
                               enum = ["HIGH", "MEDIUM", "LOW"]
-                              description = "Agent confidence level in the semantic match"
+                              description = "Confidence level in the semantic match"
                             }
                             reasoning = {
                               type = "string"
-                              description = "Agent explanation of why this SDF question matches the template"
+                              description = "Detailed explanation for the suggestion"
+                            }
+                            score = {
+                              type = "number"
+                              minimum = 0
+                              maximum = 1
+                              description = "Semantic similarity score (0.0 to 1.0)"
+                            }
+                            domain_match = {
+                              type = "boolean"
+                              description = "Whether question domains match (producer vs parcel)"
+                            }
+                            precision_assessment = {
+                              type = "string"
+                              description = "Precision comparison between model requirement and SDF question"
                             }
                           }
+                          required = ["indicator_code", "missing_requirement", "action", "confidence", "reasoning"]
                         }
                       }
                     }
@@ -718,9 +807,156 @@ resource "aws_bedrockagent_agent_action_group" "acra_survey_analyzer" {
             }
             responses = {
               "200" = {
-                description = "Enhanced Excel file generated with agent SDF analysis suggestions"
+                description = "Successfully generated Excel file with compliance suggestions"
+                content = {
+                  "application/json" = {
+                    schema = {
+                      type = "object"
+                      properties = {
+                        survey_name = {
+                          type = "string"
+                          description = "Survey name"
+                        }
+                        approach = {
+                          type = "string"
+                          description = "Analysis approach used (model_first_compliance)"
+                        }
+                        summary = {
+                          type = "object"
+                          properties = {
+                            total_indicators = { 
+                              type = "integer"
+                              description = "Total number of indicators processed"
+                            }
+                            compliance_summary = { 
+                              type = "string"
+                              description = "Summary of compliance status"
+                            }
+                            agent_suggestions_processed = { 
+                              type = "integer"
+                              description = "Number of agent suggestions processed"
+                            }
+                            description = { 
+                              type = "string"
+                              description = "Description of the analysis"
+                            }
+                          }
+                        }
+                        session_info = {
+                          type = "object"
+                          description = "Excel file generation information"
+                          properties = {
+                            excel_file_key = {
+                              type = "string"
+                              description = "S3 key of generated Excel file"
+                            }
+                            file_size = {
+                              type = "integer"
+                              description = "Size of generated file in bytes"
+                            }
+                            generated_at = {
+                              type = "string"
+                              description = "Timestamp of file generation"
+                            }
+                          }
+                        }
+                        processing_status = {
+                          type = "string"
+                          enum = ["completed"]
+                          description = "Processing status"
+                        }
+                      }
+                      required = ["survey_name", "processing_status"]
+                    }
+                  }
+                }
+              }
+              "400" = {
+                description = "Bad request - invalid parameters or malformed suggestions"
+                content = {
+                  "application/json" = {
+                    schema = {
+                      type = "object"
+                      properties = {
+                        survey_name = { type = "string" }
+                        error = { 
+                          type = "string"
+                          description = "Error message describing the validation failure"
+                        }
+                        processing_status = { 
+                          type = "string"
+                          enum = ["failed"]
+                        }
+                        approach = { type = "string" }
+                      }
+                    }
+                  }
+                }
+              }
+              "500" = {
+                description = "Internal server error during Excel generation"
+                content = {
+                  "application/json" = {
+                    schema = {
+                      type = "object"
+                      properties = {
+                        survey_name = { type = "string" }
+                        error = { 
+                          type = "string"
+                          description = "Error message describing what went wrong"
+                        }
+                        processing_status = { 
+                          type = "string"
+                          enum = ["failed"]
+                        }
+                        approach = { 
+                          type = "string"
+                          description = "Analysis approach that was attempted"
+                        }
+                      }
+                      required = ["survey_name", "processing_status", "error"]
+                    }
+                  }
+                }
               }
             }
+          }
+        }
+      }
+      components = {
+        schemas = {
+          Error = {
+            type = "object"
+            properties = {
+              error = { type = "string" }
+              processing_status = { type = "string" }
+            }
+            required = ["error", "processing_status"]
+          }
+          AgentSuggestion = {
+            type = "object"
+            properties = {
+              indicator_code = { type = "string" }
+              missing_requirement = { type = "string" }
+              action = { 
+                type = "string"
+                enum = ["REPLACE", "ADD"]
+              }
+              sdf_match = { type = "string" }
+              confidence = { 
+                type = "string"
+                enum = ["HIGH", "MEDIUM", "LOW"]
+              }
+              reasoning = { type = "string" }
+              score = { 
+                type = "number"
+                minimum = 0
+                maximum = 1
+              }
+              domain_match = { type = "boolean" }
+              precision_assessment = { type = "string" }
+            }
+            required = ["indicator_code", "missing_requirement", "action", "confidence", "reasoning"]
           }
         }
       }
