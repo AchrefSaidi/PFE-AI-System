@@ -168,4 +168,6 @@ resource "aws_lambda_permission" "dbi_agents_allow_csv_trigger" {
   function_name = aws_lambda_function.dbi_agents_csv_transform.function_name
   principal     = "s3.amazonaws.com"
   source_arn    = aws_s3_bucket.dbi_agents_knowledgebase.arn
+
+  depends_on = [aws_lambda_function.dbi_agents_csv_transform]
 }
