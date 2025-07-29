@@ -556,7 +556,7 @@ resource "aws_bedrockagent_agent_action_group" "acra_survey_analyzer" {
                     properties = {
                       s3_key = {
                         type = "string"
-                        description = "S3 key to fetch data from (e.g., sessions/SESSION_ID/agent_input.json)"
+                        description = "S3 key to fetch data from (e.g., sessions/20250729_1400_2024_survey_en_0017000000yNyy8AAC-3552390/agent_input.json)"
                       }
                       limit = {
                         type = "integer"
@@ -683,7 +683,7 @@ resource "aws_bedrockagent_agent_action_group" "acra_survey_analyzer" {
                     properties = {
                       s3_key = {
                         type = "string"
-                        description = "S3 key from analyzeSurvey (e.g., sessions/SESSION_ID/agent_input.json)"
+                        description = "S3 key from analyzeSurvey (e.g., sessions/20250729_1400_2024_survey_en_0017000000yNyy8AAC-3552390/agent_input.json)"
                       }
                       agent_suggestions = {
                         type = "array"

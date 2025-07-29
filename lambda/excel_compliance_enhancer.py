@@ -344,23 +344,29 @@ def enhance_excel_with_compliance_notes(
 ) -> str:
     """Enhance Excel with complete compliance analysis"""
         
+    # Handle both S3 URI format (s3://bucket/key) and plain key format
+    if excel_s3_key.startswith('s3://'):
+        s3_key = '/'.join(excel_s3_key.split('/')[3:])  # Extract key from URI
+    else:
+        s3_key = excel_s3_key
+        
     language = detect_language_from_survey(survey_name)
-    excel_obj = s3.get_object(Bucket=bucket, Key=excel_s3_key)
+    excel_obj = s3.get_object(Bucket=bucket, Key=s3_key)
     workbook = load_workbook(BytesIO(excel_obj['Body'].read()))
     create_compliance_sheet(workbook, compliance_analysis, language)
-    output_key = excel_s3_key
+    output_key = s3_key
     
-    logger.info(f"Update {excel_s3_key} in-place")
+    logger.info(f"Update {s3_key} in-place")
     save_workbook(workbook, bucket, output_key)
     import re
-    session_match = re.search(r'sessions/([^/]+)/', excel_s3_key)
+    session_match = re.search(r'sessions/([^/]+)/', s3_key)
     if session_match:
         session_id = session_match.group(1)
     else:
-        session_id = f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{str(uuid.uuid4())[:8]}"
+        session_id = f"{datetime.now().strftime('%Y%m%d_%H%M')}_{survey_name}"
     
     # Save metadata
-    save_enhancement_metadata(bucket, session_id, survey_name, excel_s3_key, output_key, certifications, language)
+    save_enhancement_metadata(bucket, session_id, survey_name, s3_key, output_key, certifications, language)
     
     logger.info(f"Compliance analysis added to excel({language.upper()}): {output_key}")
     return output_key
