@@ -3,10 +3,15 @@ import HistoryList from "./HistoryList";
 
 const Sidebar = () => {
   return (
-    <div className="w-1/4 p-6 bg-gradient-to-b from-gray-800 to-gray-900 text-white h-screen sticky top-0">
+    <aside
+      className="w-64 p-6 h-screen sticky top-0 z-10 
+      bg-white/5 backdrop-blur-md 
+      border-r border-white/10 
+      text-white shadow-inner shadow-white/5"
+    >
       <h2 className="text-2xl font-semibold mb-6">Request History</h2>
       <HistoryList />
-    </div>
+    </aside>
   );
 };
 

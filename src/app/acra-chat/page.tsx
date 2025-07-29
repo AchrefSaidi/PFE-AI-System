@@ -89,9 +89,9 @@ Final Output:Return the enhanced Excel file containing both survey insights and 
   };
 
   return (
-    <div className="min-h-screen bg-gray-100 flex flex-col items-center p-6">
-      <main className="w-full max-w-3xl flex flex-col flex-grow">
-        <h1 className="text-3xl font-bold text-center text-gray-800 mb-4">
+    <div className="min-h-screen flex flex-col items-center p-6 bg-transparent backdrop-blur-sm">
+      <main className="w-full max-w-3xl flex flex-col flex-grow bg-white/10 backdrop-blur-xl rounded-2xl shadow-xl p-6 space-y-4">
+        <h1 className="text-3xl font-bold text-center text-white mb-4">
           🌿 ACRA Expert Chat
         </h1>
         <div className="mb-4 flex flex-col sm:flex-row items-center gap-2">
@@ -112,15 +112,31 @@ Final Output:Return the enhanced Excel file containing both survey insights and 
           />
         </div>
 
-        {/* Chat Messages */}
+        <div className="mb-4 flex flex-col sm:flex-row items-center gap-2">
+          <label
+            htmlFor="surveyName"
+            className="text-sm text-white font-medium"
+          >
+            Survey Name:
+          </label>
+          <input
+            id="surveyName"
+            type="text"
+            value={surveyName}
+            onChange={(e) => setSurveyName(e.target.value)}
+            placeholder="e.g. 2024_survey_en_0010g00001lQzcfAAC-355182"
+            className="flex-grow px-3 py-1.5 rounded-md text-sm text-white bg-white/20 border border-white/30 placeholder-white/70 focus:outline-none focus:ring-1 focus:ring-white"
+            disabled={loading}
+          />
+        </div>
         <div className="flex flex-col gap-4 overflow-y-auto flex-grow mb-6">
           {messages.map((msg, idx) => (
             <div
               key={idx}
-              className={`whitespace-pre-wrap max-w-2xl px-5 py-3 rounded-lg shadow ${
+              className={`whitespace-pre-wrap max-w-2xl px-5 py-3 rounded-lg backdrop-blur ${
                 msg.role === "user"
-                  ? "self-end bg-blue-900 text-white"
-                  : "self-start bg-white text-gray-900 border border-gray-200"
+                  ? "self-end bg-blue-800/70 text-white"
+                  : "self-start bg-white/60 text-gray-900"
               }`}
             >
               <ReactMarkdown>{msg.content}</ReactMarkdown>
@@ -128,10 +144,10 @@ Final Output:Return the enhanced Excel file containing both survey insights and 
           ))}
         </div>
 
-        {loading && <p className="text-gray-600 mb-4">Loading response...</p>}
-        {error && <p className="text-red-600 font-semibold mb-4">{error}</p>}
+        {loading && <p className="text-white mb-4">Loading response...</p>}
+        {error && <p className="text-red-400 font-semibold mb-4">{error}</p>}
 
-        <div className="bg-white border border-gray-300 rounded-xl p-2 flex items-end space-x-2 shadow-sm">
+        <div className="bg-white/20 border border-white/30 rounded-xl p-2 flex items-end space-x-2 backdrop-blur-lg">
           <textarea
             placeholder="Ask the ACRA agent something..."
             value={input}
@@ -140,14 +156,14 @@ Final Output:Return the enhanced Excel file containing both survey insights and 
               e.key === "Enter" && !e.shiftKey && handleSubmit()
             }
             rows={2}
-            className="flex-grow resize-none border-none focus:ring-0 focus:outline-none text-sm text-gray-900 placeholder-gray-400 bg-transparent pt-2 leading-tight"
+            className="flex-grow resize-none border-none focus:ring-0 focus:outline-none text-sm text-white placeholder-white/60 bg-transparent pt-2 leading-tight"
             disabled={loading}
           />
 
           <button
             onClick={handleSubmit}
             disabled={loading || !input.trim()}
-            className="rounded-lg p-2 bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-50 transition-colors"
+            className="rounded-lg p-2 bg-blue-500 hover:bg-blue-600 text-white disabled:opacity-50 transition-colors"
             title="Send Message"
           >
             <Send className="w-5 h-5" />
@@ -156,7 +172,7 @@ Final Output:Return the enhanced Excel file containing both survey insights and 
           <button
             onClick={handleGenerateExcel}
             disabled={loading}
-            className="rounded-lg p-2 bg-green-600 hover:bg-green-700 text-white disabled:opacity-50 transition-colors"
+            className="rounded-lg p-2 bg-green-500 hover:bg-green-600 text-white disabled:opacity-50 transition-colors"
             title="Generate Excel"
           >
             <FileSpreadsheet className="w-5 h-5" />
@@ -166,7 +182,7 @@ Final Output:Return the enhanced Excel file containing both survey insights and 
             onClick={() =>
               (window.location.href = "/admin/knowledgebase/upload")
             }
-            className="rounded-lg p-2 bg-gray-100 hover:bg-gray-200 text-gray-700 transition-colors"
+            className="rounded-lg p-2 bg-white/30 hover:bg-white/40 text-white transition-colors"
             title="Upload Document"
           >
             <Upload className="w-5 h-5" />

@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import ActiveLink from "./ActiveLink";
+import { Trash2 } from "lucide-react";
 
 interface Request {
   id: string;
@@ -65,31 +66,36 @@ const HistoryList = () => {
   };
 
   return (
-    <div>
+    <div className="space-y-2">
       {loading ? (
-        <p>Loading...</p>
+        <p className="text-sm text-gray-300">Loading...</p>
       ) : error ? (
-        <p>{error}</p>
+        <p className="text-sm text-red-400">{error}</p>
       ) : requests.length === 0 ? (
-        <p>No requests found. Please submit a request.</p>
+        <p className="text-sm text-gray-400">
+          No requests found. Please submit a request.
+        </p>
       ) : (
-        <ul>
+        <ul className="space-y-1">
           {requests.map((request) => (
             <li
               key={request.id}
-              className="flex justify-between items-center border-b py-2"
+              className="group flex items-center justify-between p-2 rounded-lg hover:bg-white/10 transition"
             >
               <ActiveLink
                 href={`/requests/${request.id}`}
-                activeClassName="active"
+                activeClassName="font-semibold text-white"
               >
-                {request.input}
+                <span className="truncate max-w-[180px] block text-sm">
+                  {request.input}
+                </span>
               </ActiveLink>
               <button
                 onClick={() => handleDelete(request.id)}
-                className="bg-red-600 text-white px-2 py-1 rounded hover:bg-red-700 transition"
+                className="opacity-0 group-hover:opacity-100 text-red-400 hover:text-red-500 transition"
+                aria-label="Delete"
               >
-                Delete
+                <Trash2 size={16} />
               </button>
             </li>
           ))}

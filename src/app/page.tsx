@@ -38,7 +38,7 @@ export default function Home() {
   };
 
   return (
-    <div className="min-h-screen flex flex-col items-center justify-center bg-gray-100 p-6">
+    <div className="min-h-screen flex flex-col items-center justify-center p-6 text-white bg-transparent">
       <main className="text-center space-y-6 max-w-2xl w-full">
         <Image
           src="/root-capital.png"
@@ -47,10 +47,11 @@ export default function Home() {
           height={38}
           className="mx-auto"
         />
-        <h1 className="text-4xl font-bold text-gray-900">
+
+        <h1 className="text-4xl font-bold text-white drop-shadow-lg">
           Welcome to Root Capital!
         </h1>
-        <p className="text-lg text-gray-700">
+        <p className="text-lg text-white/90">
           Unleashing AI-powered wisdom to amplify global humanitarian impact.
         </p>
 
@@ -59,7 +60,7 @@ export default function Home() {
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => e.key === "Enter" && !e.shiftKey && handleSubmit()}
-          className="w-full h-24 p-4 border border-gray-300 rounded-lg shadow-md focus:ring-2 focus:ring-blue-600 resize-none text-gray-800"
+          className="w-full h-24 p-4 rounded-lg bg-white/10 border border-white/20 backdrop-blur-md text-white placeholder-white/70 focus:ring-2 focus:ring-[#B19EEF] focus:outline-none resize-none shadow-md"
           disabled={loading}
         />
 
@@ -67,17 +68,17 @@ export default function Home() {
           <button
             onClick={handleSubmit}
             disabled={loading || !input.trim()}
-            className={`inline-flex items-center justify-center rounded-lg px-6 py-3 text-lg font-semibold shadow-md transition-all ${
+            className={`inline-flex items-center justify-center rounded-lg px-6 py-3 text-lg font-semibold shadow-md transition-all backdrop-blur-md ${
               loading || !input.trim()
-                ? "bg-gray-400 cursor-not-allowed"
-                : "bg-blue-600 hover:bg-blue-700 text-white"
+                ? "bg-white/20 text-white/50 cursor-not-allowed"
+                : "bg-[#B19EEF]/80 hover:bg-[#B19EEF] text-white"
             }`}
           >
             {loading ? "Loading..." : "Submit"}
           </button>
 
           <Link href="/acra-chat">
-            <button className="px-6 py-3 rounded-lg bg-gray-800 text-white font-semibold hover:bg-gray-900 transition">
+            <button className="px-6 py-3 rounded-lg bg-white/10 border border-white/20 text-white font-semibold hover:bg-white/20 transition backdrop-blur-md">
               Acra chat
             </button>
           </Link>
@@ -86,16 +87,16 @@ export default function Home() {
         {message && (
           <p
             className={`mt-4 text-lg font-medium ${
-              message.startsWith("✅") ? "text-green-600" : "text-red-600"
+              message.startsWith("✅") ? "text-[#7CFF67]" : "text-red-400"
             }`}
           >
             {message}
           </p>
         )}
+
         <a
           href="https://www.notion.so/think-it/One-pager-14d1dc6e8f4380ba8ec5e38b85970939?pvs=4"
-          className="inline-flex items-center justify-center rounded-lg bg-gradient-to-r from-rose-600 to-red-500 py-3 px-6 text-lg font-semibold shadow-md transition-all hover:from-red-600 hover:to-rose-500 hover:scale-105"
-          style={{ color: "white" }}
+          className="inline-flex items-center justify-center rounded-lg bg-gradient-to-r from-[#7CFF67] via-[#B19EEF] to-[#5227FF] py-3 px-6 text-lg font-semibold shadow-md transition-all hover:scale-105"
           target="_blank"
           rel="noopener noreferrer"
         >

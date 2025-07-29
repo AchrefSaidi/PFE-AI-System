@@ -40,6 +40,7 @@ export default function FileUpload() {
 
   const uploadAll = async () => {
     if (!files.length) return alert("No files selected");
+
     for (const req of [
       "agent_type",
       "region",
@@ -124,8 +125,9 @@ export default function FileUpload() {
   };
 
   return (
-    <div className="p-6 bg-gray-900 rounded-lg text-white max-w-md mx-auto">
-      <h2 className="text-xl mb-4">Upload PDFs + Metadata</h2>
+    <div className="p-6 max-w-2xl mx-auto mt-10 rounded-2xl border border-white/10 bg-white/5 backdrop-blur shadow-lg text-white">
+      <h2 className="text-3xl font-bold mb-6">Upload Files + Metadata</h2>
+
       <div className="grid grid-cols-1 gap-4 mb-6">
         {(
           [
@@ -145,7 +147,7 @@ export default function FileUpload() {
               placeholder={placeholder}
               value={meta[name]}
               onChange={handleMetaChange}
-              className="p-2 bg-gray-800 rounded text-gray-200"
+              className="p-2 bg-white/10 text-white rounded border border-white/10 placeholder-white/50"
             />
           ) : (
             <select
@@ -153,7 +155,7 @@ export default function FileUpload() {
               name={name}
               value={meta[name]}
               onChange={handleMetaChange}
-              className="p-2 bg-gray-800 rounded"
+              className="p-2 bg-white/10 text-white rounded border border-white/10"
             >
               <option value="">{placeholder}</option>
               {name === "agent_type" && (
@@ -190,9 +192,9 @@ export default function FileUpload() {
               )}
               {name === "language" && (
                 <>
-                  <option value="en">en</option>
-                  <option value="es">es</option>
-                  <option value="fr">fr</option>
+                  <option value="en">English</option>
+                  <option value="es">Spanish</option>
+                  <option value="fr">French</option>
                 </>
               )}
             </select>
@@ -200,9 +202,9 @@ export default function FileUpload() {
         )}
       </div>
 
-      <label className="block mb-4 border-2 border-dashed p-6 cursor-pointer rounded hover:border-gray-500">
-        <UploadCloud className="mx-auto mb-2 text-gray-500" />
-        <p className="text-center text-gray-400">
+      <label className="block mb-6 border-2 border-dashed border-white/20 p-6 cursor-pointer rounded-xl hover:border-white/40 transition">
+        <UploadCloud className="mx-auto mb-2 text-white/40" />
+        <p className="text-center text-white/60">
           {files.length
             ? "Change SDF files (.xlsx)"
             : "Click to select SDF Excel files"}
@@ -219,23 +221,33 @@ export default function FileUpload() {
       <button
         onClick={uploadAll}
         disabled={uploading}
-        className={`w-full py-2 rounded text-white ${
-          uploading ? "bg-gray-600" : "bg-blue-600 hover:bg-blue-700"
+        className={`w-full py-2 rounded-xl font-semibold transition ${
+          uploading
+            ? "bg-white/20 text-white/50 cursor-not-allowed"
+            : "bg-blue-600 hover:bg-blue-700 text-white"
         }`}
       >
         {uploading ? "Uploading…" : "Upload & Save Metadata"}
       </button>
 
-      <ul className="mt-4 space-y-2 text-sm">
-        {messages.map((m, i) => (
-          <li
-            key={i}
-            className={m.includes("❌") ? "text-red-400" : "text-green-400"}
-          >
-            {m}
-          </li>
-        ))}
-      </ul>
+      {messages.length > 0 && (
+        <ul className="mt-6 space-y-2 text-sm">
+          {messages.map((m, i) => (
+            <li
+              key={i}
+              className={
+                m.includes("❌")
+                  ? "text-red-400"
+                  : m.includes("⚠️")
+                    ? "text-yellow-400"
+                    : "text-green-400"
+              }
+            >
+              {m}
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }

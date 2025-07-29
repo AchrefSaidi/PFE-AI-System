@@ -1,6 +1,7 @@
+// src/app/layout.tsx
 import type { Metadata } from "next";
 import { Outfit } from "next/font/google";
-import Sidebar from "@/components/Sidebar";
+import ClientRootLayout from "./ClientRootLayout";
 import "./globals.css";
 
 const outfit = Outfit({
@@ -21,10 +22,7 @@ export default function RootLayout({
   return (
     <html lang="en">
       <body className={`${outfit.className} antialiased`}>
-        <div className="flex min-h-screen bg-gray-100">
-          <Sidebar />
-          <div className="flex-1 p-8">{children}</div>
-        </div>
+        <ClientRootLayout>{children}</ClientRootLayout>
       </body>
     </html>
   );

@@ -59,18 +59,24 @@ const RequestDetails = () => {
     }
   };
 
-  if (loading) return <p>Loading...</p>;
-  if (error) return <p>{error}</p>;
-  if (!request) return <p>Request not found.</p>;
+  if (loading) return <p className="text-white">Loading...</p>;
+  if (error) return <p className="text-red-500">{error}</p>;
+  if (!request) return <p className="text-white">Request not found.</p>;
 
   return (
-    <div className="text-gray-800">
-      <h2 className="text-2xl font-semibold mb-4">Request Details</h2>
-      <p className="text-lg">{request.input}</p>
-      <p className="text-sm text-gray-500">{request.created_at}</p>
+    <div className="p-6 text-white bg-black/5 backdrop-blur rounded-xl border border-white/10 shadow-md max-w-2xl mx-auto mt-10">
+      <h2 className="text-3xl font-bold mb-6">Request Details</h2>
+      <div className="mb-4">
+        <p className="text-lg text-white/90 whitespace-pre-wrap">
+          {request.input}
+        </p>
+        <p className="text-sm text-white/50 mt-2">
+          Created at: {new Date(request.created_at).toLocaleString()}
+        </p>
+      </div>
       <button
         onClick={handleDelete}
-        className="mt-4 bg-red-600 text-white px-4 py-2 rounded hover:bg-red-700 transition"
+        className="bg-red-600 hover:bg-red-700 transition text-white font-medium px-4 py-2 rounded shadow"
       >
         Delete Request
       </button>
