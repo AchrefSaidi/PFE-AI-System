@@ -94,23 +94,6 @@ Final Output:Return the enhanced Excel file containing both survey insights and 
         <h1 className="text-3xl font-bold text-center text-white mb-4">
           🌿 ACRA Expert Chat
         </h1>
-        <div className="mb-4 flex flex-col sm:flex-row items-center gap-2">
-          <label
-            htmlFor="surveyName"
-            className="text-sm text-gray-700 font-medium"
-          >
-            Survey Name:
-          </label>
-          <input
-            id="surveyName"
-            type="text"
-            value={surveyName}
-            onChange={(e) => setSurveyName(e.target.value)}
-            placeholder="e.g. 2024_survey_en_0010g00001lQzcfAAC-355182"
-            className="flex-grow px-3 py-1.5 border border-gray-300 rounded-md text-sm text-gray-800 focus:outline-none focus:ring-1 focus:ring-blue-500 bg-white shadow-sm"
-            disabled={loading}
-          />
-        </div>
 
         <div className="mb-4 flex flex-col sm:flex-row items-center gap-2">
           <label
@@ -129,6 +112,7 @@ Final Output:Return the enhanced Excel file containing both survey insights and 
             disabled={loading}
           />
         </div>
+
         <div className="flex flex-col gap-4 overflow-y-auto flex-grow mb-6">
           {messages.map((msg, idx) => (
             <div
