@@ -6,14 +6,12 @@ import { Send, Upload, FileSpreadsheet } from "lucide-react";
 
 export default function AcraChatPage() {
   const [input, setInput] = useState("");
+  const [surveyName, setSurveyName] = useState("");
   const [messages, setMessages] = useState<{ role: string; content: string }[]>(
     []
   );
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-
-  const surveyName = "2024_survey_en_0010g00001lQzcfAAC-355182";
-  const generateExcelPrompt = `Call analyzeSurvey for survey ${surveyName} Generate enhanced XLSX for the 2024 survey`;
 
   const handleSubmit = async () => {
     if (!input.trim()) return;
@@ -51,6 +49,15 @@ export default function AcraChatPage() {
   };
 
   const handleGenerateExcel = async () => {
+    if (!surveyName.trim()) {
+      setError("Please enter a valid survey name before generating Excel.");
+      return;
+    }
+
+    const generateExcelPrompt = `Please coordinate the complete survey analysis and certification compliance workflow for survey ${surveyName} :Survey Analysis (ACRA Agent):Call analyzeSurvey to process the survey and perform SDF analysis. Use chunked processing: repeatedly call fetchAgentData and storeSuggestions until all missing requirements are addressed. After all suggestions are stored, call generateSurvey to produce the consolidated Excel file with survey insights.
+Certification Compliance (DBI Agent):Send the generated Excel file to the DBI agent. Call checkCompliance to perform multi-certification compliance analysis. Enhance the Excel file with compliance results, gap analysis, and recommendations.
+Final Output:Return the enhanced Excel file containing both survey insights and multi-certification compliance analysis.`;
+
     const newMessage = { role: "user", content: generateExcelPrompt };
     setMessages((prev) => [...prev, newMessage]);
     setLoading(true);
@@ -84,10 +91,28 @@ export default function AcraChatPage() {
   return (
     <div className="min-h-screen bg-gray-100 flex flex-col items-center p-6">
       <main className="w-full max-w-3xl flex flex-col flex-grow">
-        <h1 className="text-3xl font-bold text-center text-gray-800 mb-6">
+        <h1 className="text-3xl font-bold text-center text-gray-800 mb-4">
           🌿 ACRA Expert Chat
         </h1>
+        <div className="mb-4 flex flex-col sm:flex-row items-center gap-2">
+          <label
+            htmlFor="surveyName"
+            className="text-sm text-gray-700 font-medium"
+          >
+            Survey Name:
+          </label>
+          <input
+            id="surveyName"
+            type="text"
+            value={surveyName}
+            onChange={(e) => setSurveyName(e.target.value)}
+            placeholder="e.g. 2024_survey_en_0010g00001lQzcfAAC-355182"
+            className="flex-grow px-3 py-1.5 border border-gray-300 rounded-md text-sm text-gray-800 focus:outline-none focus:ring-1 focus:ring-blue-500 bg-white shadow-sm"
+            disabled={loading}
+          />
+        </div>
 
+        {/* Chat Messages */}
         <div className="flex flex-col gap-4 overflow-y-auto flex-grow mb-6">
           {messages.map((msg, idx) => (
             <div
