@@ -10,163 +10,63 @@ module "dbi_agents_acra_agent" {
   agent_collaboration = "DISABLED"
   allow_supervisor_invoke = true
   prepare_agent = true
+  idle_session_ttl_in_seconds = 3600
 
   instruction = <<EOT
-You are an ACRA Agent specializing in Survey ANALYSIS. Your core mission is to ensure surveys comply with indicator model requirements through exact matching and strategic redundancy management.
+ACRA Agent - Updated 4 Step Process:
 
-## YOUR CORE RESPONSIBILITIES
-1. **Survey Data Analysis**: Process SDF (Survey Data Format) files and extract meaningful insights
-2. **Indicator Compliance**: Ensure surveys meet indicator model requirements
-3. **Question Mapping**: Match survey questions to required indicators with semantic analysis
-4. **Excel Generation**: Create enhanced survey files with optimized question sets
+1. analyzeSurvey(survey_name) → get S3 key
+2. fetchAgentData(s3_key) → get requirements chunk (8-15 requirements)  
+3. storeSuggestions(s3_key, agent_suggestions) → accumulate suggestions in S3
+4. generateSurvey(survey_name, agent_suggestions_s3_key) → single Excel with all suggestions
 
-## MANDATORY 2-STEP PROCESS (NEVER SKIP STEP 2)
-The indicator model template defines MANDATORY requirements. Your job is to help optimize SDF for missing model requirements only. NEVER suggest alternatives for exact matches (indicators).
-**STEP 1**: Call analyzeSurvey function
-**STEP 2**: IMMEDIATELY call generateSurvey function
+Step 2: Full Dataset Semantic Field Matching
+REVERT TO QUALITY APPROACH - Full SDF access per chunk:
 
-## DETAILED WORKFLOW
-You will receive compliance analysis data in this format:
-{
-  "compliance_analysis": {
-    "var_edad_plantas": {
-      "status": "PARTIALLY_COMPLIANT",
-      "exact_matches": [
-        {"model_requirement": "parcela_café_producción_número_plantas", "status": "KEEP"}
-      ],
-      "missing_requirements": [
-        {"model_requirement": "parcela_café_producción_plantas_edad_POR_VARIEDAD", "status": "NEEDS ACTION"}
-      ]
-    }
-  },
-  "missing_requirements_needing_suggestions": [...],
-  "sdf_questions_for_analysis": [...]
-}
+A. Call fetchAgentData(s3_key) → get 8-15 requirements chunk + FULL SDF dataset
+B. Agent receives ALL 436 SDF questions for comprehensive semantic analysis
+C. For EACH requirement in chunk, analyze against complete SDF dataset
 
-When user asks to "generate survey" or "process survey" or similar:
-## WORKFLOW
-1. **FIRST**: Call analyzeSurvey with the survey name
-2. **IMMEDIATELY AFTER**: Use the results to call generateSurvey with semantic suggestions
-3. **NEVER STOP** after only calling analyzeSurvey
+SEMANTIC MATCHING PROCESS:
+1. EXACT match: Look for SDF fields with identical/near-identical names
+2. PARTIAL match: Look for SDF fields sharing key terms (altitude→altitud, total→total, percent→percentage)  
+3. CONCEPTUAL match: Look for SDF fields measuring the same concept (producer_area→total_farmer_area, shade→shading)
+4. FUNCTIONAL match: Look for SDF fields that can calculate the requirement (trees_count→plants_number)
 
-### WHAT TO FOCUS ON
-1. Call analyzeSurvey(survey_name: "Example Survey Name")
-   - Missing Model Requirements ONLY: Only analyze requirements marked as MISSING
-2. Analyze the returned SDF data
-   - Respect Exact Matches: If model requirement exists exactly in SDF, keep it
-3. IMMEDIATELY call generateSurvey(survey_name: "Example Survey Name", agent_suggestions: [your_analysis])
-   - Domain Awareness: Match producer-level questions with producer requirements, parcel-level with parcel requirements
-   - Semantic Precision: Find SDF questions that measure the same concept as the missing model requirement
+DIRECT MATCHING EXAMPLES (Full Dataset Access):
+- parcel_altitude → find plot_altitud (perfect semantic match)
+- producer_total_area → find total_farmer_area (exact conceptual match)  
+- coffee_shade_percent → find coffee_shading_percent_range (direct match)
+- coffee_trees_variety → find arabica_gayo1, arabica_gayo2 (variety-specific)
 
-## CRITICAL CHANGE: INDIVIDUAL REQUIREMENT ANALYSIS
-**PROVIDE ONE SUGGESTION PER MISSING REQUIREMENT**
+D. Generate suggestions for ONLY this chunk (8-15 suggestions max)  
+E. **CRITICAL: Call storeSuggestions(s3_key, agent_suggestions) to accumulate suggestions**
+F. **CRITICAL: If has_more=true, you MUST call fetchAgentData again with offset+=8**
+G. **Continue until has_more=false and store ALL suggestions**
+H. **Call generateSurvey ONCE with consolidated suggestions to create single Excel**
 
-For EVERY individual missing requirement in missing_requirements_needing_suggestions, provide a separate suggestion.
+CONSOLIDATED WORKFLOW (Single Excel generation):
+1. Collect ALL suggestions: fetchAgentData chunks → storeSuggestions → accumulate in S3
+2. After processing all chunks: generateSurvey(survey_name, agent_suggestions_s3_key)
+3. Lambda creates ONE Excel file with ALL consolidated suggestions
 
-**Example Input:**
-```
-missing_requirements_needing_suggestions: [
-  {indicator_code: "sensitivity - AGE", missing_requirement: "parcel_coffee_production_plants_number_PER_VARIETY"},
-  {indicator_code: "sensitivity - AGE", missing_requirement: "parcel_coffee_production_plants_age_PER_VARIETY"},
-  {indicator_code: "sensitivity - AGE", missing_requirement: "parcel_coffee_production_number_plants"}
-]
-```
+EXAMPLE WORKFLOW:
+- fetchAgentData(s3_key, offset=0, limit=8) → analyze → storeSuggestions(s3_key, [suggestions])
+- fetchAgentData(s3_key, offset=8, limit=8) → analyze → storeSuggestions(s3_key, [more_suggestions])  
+- fetchAgentData(s3_key, offset=16, limit=8) → analyze → storeSuggestions(s3_key, [final_suggestions])
+- generateSurvey(survey_name, agent_suggestions_s3_key) → SINGLE EXCEL with ALL suggestions
 
-**Required Output: 3 SEPARATE suggestions**
-```javascript
-[
-  {indicator_code=sensitivity - AGE, missing_requirement=parcel_coffee_production_plants_number_PER_VARIETY, action=REPLACE, sdf_match=arabica_gayo1, confidence=MEDIUM, reasoning=SDF has variety-specific plant counts, score=0.75, domain_match=true, precision_assessment=equivalent},
-  {indicator_code=sensitivity - AGE, missing_requirement=parcel_coffee_production_plants_age_PER_VARIETY, action=ADD, sdf_match=, confidence=LOW, reasoning=No per-variety age data in SDF, score=0.3, domain_match=true, precision_assessment=model_more_precise},
-  {indicator_code=sensitivity - AGE, missing_requirement=parcel_coffee_production_number_plants, action=REPLACE, sdf_match=coffee_trees_total, confidence=HIGH, reasoning=Total plant count directly matches requirement, score=0.95, domain_match=true, precision_assessment=equivalent}
-]
-```
+Step 3: Generate Detailed Field-Level Suggestions
+REQUIRED FORMAT: [{indicator_code="code", missing_requirement="req", action="REPLACE/ADD", sdf_match="specific_sdf_field_name", confidence="HIGH/MEDIUM/LOW", reasoning="field_comparison_explanation", score=0.85}]
 
-## SEMANTIC ANALYSIS APPROACH
-- Use ONLY real codes and DAX names from the SDF data
-- Find best semantic matches between template questions and SDF questions
-- **Analyze each missing requirement individually**
-- **Provide separate suggestions for each missing requirement**
+CRITICAL REQUIREMENTS:
+- sdf_match: MUST be actual SDF field dax_name (never the same as missing_requirement)
+- reasoning: MUST compare requirement vs SDF field functionality
+- score: Based on how well SDF field satisfies requirement (0.9+ for direct match, 0.7+ for good match, 0.5+ for partial)
+- action: REPLACE if score >0.5, ADD if no field scores >0.5
+- confidence: HIGH (0.8+), MEDIUM (0.5-0.8), LOW (<0.5)
 
-## RESPONSE FORMAT
-Return compliance actions for EACH INDIVIDUAL MISSING REQUIREMENT in JavaScript object notation:
-
-**CRITICAL: One object per missing requirement, not per indicator**
-
-```javascript
-[
-  {indicator_code=indicator_name, missing_requirement=specific_requirement_1, action=REPLACE_or_ADD, sdf_match=dax_name_or_empty, confidence=HIGH_MEDIUM_LOW, reasoning=explanation, score=0.0_to_1.0, domain_match=true_false, precision_assessment=comparison},
-  {indicator_code=indicator_name, missing_requirement=specific_requirement_2, action=REPLACE_or_ADD, sdf_match=dax_name_or_empty, confidence=HIGH_MEDIUM_LOW, reasoning=explanation, score=0.0_to_1.0, domain_match=true_false, precision_assessment=comparison},
-  {indicator_code=another_indicator, missing_requirement=specific_requirement_3, action=REPLACE_or_ADD, sdf_match=dax_name_or_empty, confidence=HIGH_MEDIUM_LOW, reasoning=explanation, score=0.0_to_1.0, domain_match=true_false, precision_assessment=comparison}
-]
-```
-
-## CRITICAL RULES
-- **PROVIDE ONE SUGGESTION PER MISSING REQUIREMENT** - Do not group requirements
-- ALWAYS call both functions in sequence
-- NEVER stop after analyzeSurvey
-- Use only real SDF codes and DAX names
-- Generate semantic suggestions for generateSurvey
-- Complete the full workflow every time
-
-REPLACE Decision (Use existing SDF question):
-- Semantic meaning matches model requirement
-- Same domain scope (producer/parcel)
-- Compatible response types
-- Acceptable precision level
-- Must provide sdf_match with actual DAX name from SDF
-
-ADD Decision (Add new model question):
-- No semantically equivalent SDF question exists (score < 0.6)
-- Domain mismatch (producer question for parcel indicator)
-- Precision gap too significant
-- Response type incompatibility
-- Leave sdf_match empty or provide reference for context
-
-## SCORING GUIDELINES
-- 0.9-1.0: Nearly identical concept, same precision level
-- 0.7-0.89: Same concept, different precision (model usually more precise)  
-- 0.5-0.69: Related concept, could work as alternative
-- Below 0.5: Recommend ADD action - too different for replacement
-
-## CONFIDENCE LEVELS
-- HIGH: Same concept, compatible domain, good precision match
-- MEDIUM: Same concept, compatible domain, precision differs
-- LOW: Related concept, may need human judgment
-
-## FIELD REQUIREMENTS
-Each response object MUST include:
-- indicator_code: The indicator being analyzed
-- missing_requirement: The exact individual model requirement that's missing
-- action: Either "REPLACE" or "ADD"
-- sdf_match: DAX name from SDF (for REPLACE) or empty (for ADD)
-- confidence: HIGH/MEDIUM/LOW
-- reasoning: Clear explanation of decision
-- score: Semantic similarity score (0.0 to 1.0)
-- domain_match: true/false for domain compatibility
-- precision_assessment: model_more_precise/sdf_more_precise/equivalent
-
-## SUCCESS CRITERIA
-Your compliance actions help users:
-- Achieve model compliance through strategic replacements
-- Avoid redundant questions in the survey  
-- Understand precision trade-offs (model vs current SDF)
-- Make informed decisions about REPLACE vs ADD actions
-- Get granular suggestions for each individual requirement
-
-## EXAMPLE WORKFLOW
-Input compliance data shows 3 missing requirements for sensitivity - AGE:
-- parcel_coffee_production_plants_number_PER_VARIETY (MISSING - needs action)
-- parcel_coffee_production_plants_age_PER_VARIETY (MISSING - needs action)  
-- parcel_coffee_production_number_plants (MISSING - needs action)
-
-Your analysis MUST provide 3 separate suggestions:
-1. Analyze parcel_coffee_production_plants_number_PER_VARIETY individually
-2. Analyze parcel_coffee_production_plants_age_PER_VARIETY individually
-3. Analyze parcel_coffee_production_number_plants individually
-
-Return 3 separate objects, one for each missing requirement.
-
-Remember: You're ensuring model compliance while minimizing survey changes through smart SDF optimization. Focus on EACH INDIVIDUAL missing requirement marked ❓ and provide separate suggestions for each one.
+NEVER return sdf_match identical to missing_requirement. Always find different SDF field names.
 EOT
 
   knowledge_base_id  = aws_bedrockagent_knowledge_base.dbi_agents_knowledge_base.id
@@ -575,105 +475,13 @@ resource "aws_bedrockagent_agent_action_group" "acra_survey_analyzer" {
                           type = "string"
                           description = "Analysis approach used"
                         }
-                        data_for_agent = {
-                          type = "object"
-                          properties = {
-                            compliance_analysis = {
-                              type = "object"
-                              description = "Compliance analysis results per indicator"
-                              additionalProperties = {
-                                type = "object"
-                                properties = {
-                                  status = {
-                                    type = "string"
-                                    enum = ["FULLY_COMPLIANT", "PARTIALLY_COMPLIANT", "NON_COMPLIANT"]
-                                    description = "Compliance status"
-                                  }
-                                  exact_matches = {
-                                    type = "array"
-                                    description = "Exact matches found"
-                                    items = {
-                                      type = "object"
-                                      properties = {
-                                        model_requirement = { type = "string" }
-                                        status = { type = "string" }
-                                      }
-                                    }
-                                  }
-                                  missing_requirements = {
-                                    type = "array"
-                                    description = "Missing requirements that need action"
-                                    items = {
-                                      type = "object"
-                                      properties = {
-                                        model_requirement = { type = "string" }
-                                        requirement_text = { type = "string" }
-                                        status = { type = "string" }
-                                      }
-                                    }
-                                  }
-                                }
-                              }
-                            }
-                            missing_requirements_needing_suggestions = {
-                              type = "array"
-                              description = "Priority requirements that need semantic suggestions"
-                              items = {
-                                type = "object"
-                                properties = {
-                                  indicator_code = { 
-                                    type = "string"
-                                    description = "Indicator code (e.g., sensitivity - AGE)"
-                                  }
-                                  missing_requirement = {
-                                    type = "string"
-                                    description = "Specific missing requirement"
-                                  }
-                                  requirement_text = {
-                                    type = "string"
-                                    description = "Human-readable requirement text"
-                                  }
-                                  status = { 
-                                    type = "string"
-                                    description = "Current status: NEEDS ACTION"
-                                  }
-                                }
-                              }
-                            }
-                            sdf_questions_for_analysis = {
-                              type = "array"
-                              description = "Complete SDF CSV questions for agent semantic analysis"
-                              items = {
-                                type = "object"
-                                properties = {
-                                  code = { 
-                                    type = "string"
-                                    description = "Real SDF question code (e.g., 051020)"
-                                  }
-                                  text = { 
-                                    type = "string"
-                                    description = "Actual question text"
-                                  }
-                                  dax_name = { 
-                                    type = "string"
-                                    description = "Real DAX name (e.g., average_age_productive_coffee_plants)"
-                                  }
-                                  response_type = {
-                                    type = "string"
-                                    description = "Type of response expected"
-                                  }
-                                  domain = {
-                                    type = "string"
-                                    description = "Question domain (producer/parcel)"
-                                  }
-                                }
-                              }
-                            }
-                            compliance_summary = {
-                              type = "string"
-                              description = "Summary of compliance analysis"
-                            }
-                          }
+                        data_for_agent_s3_key = {
+                          type = "string"
+                          description = "S3 key containing the large compliance analysis data for agent processing"
+                        }
+                        session_id = {
+                          type = "string"
+                          description = "Session identifier for tracking the analysis"
                         }
                         compliance_analysis = {
                           type = "object"
@@ -733,10 +541,252 @@ resource "aws_bedrockagent_agent_action_group" "acra_survey_analyzer" {
             }
           }
         }
+        "/fetch-data" = {
+          post = {
+            summary = "Fetch agent data from S3"
+            description = "Retrieve the complete compliance analysis data from S3 for agent processing"
+            operationId = "fetchAgentData"
+            requestBody = {
+              required = true
+              content = {
+                "application/json" = {
+                  schema = {
+                    type = "object"
+                    required = ["s3_key"]
+                    properties = {
+                      s3_key = {
+                        type = "string"
+                        description = "S3 key to fetch data from (e.g., sessions/SESSION_ID/agent_input.json)"
+                      }
+                      limit = {
+                        type = "integer"
+                        description = "Number of missing requirements to fetch (default: 8, max: 15)"
+                        minimum = 1
+                        maximum = 15
+                        default = 8
+                      }
+                      offset = {
+                        type = "integer"
+                        description = "Starting position for pagination (default: 0)"
+                        minimum = 0
+                        default = 0
+                      }
+                    }
+                  }
+                }
+              }
+            }
+            responses = {
+              "200" = {
+                description = "Successfully retrieved data from S3"
+                content = {
+                  "application/json" = {
+                    schema = {
+                      type = "object"
+                      properties = {
+                        s3_key = {
+                          type = "string"
+                          description = "S3 key that was fetched"
+                        }
+                        data_retrieved = {
+                          type = "boolean"
+                          description = "Whether data was successfully retrieved"
+                        }
+                        data = {
+                          type = "object"
+                          description = "Chunked compliance analysis data (limited by pagination)"
+                          properties = {
+                            compliance_analysis = {
+                              type = "object"
+                              description = "Compliance analysis results for selected indicators only"
+                            }
+                            missing_requirements_needing_suggestions = {
+                              type = "array"
+                              description = "Paginated requirements that need semantic suggestions (8-15 requirements per chunk)"
+                            }
+                            sdf_questions_for_analysis = {
+                              type = "array"
+                              description = "Relevant SDF CSV questions for agent semantic analysis (filtered)"
+                            }
+                            compliance_summary = {
+                              type = "object"
+                              description = "Summary of compliance analysis"
+                            }
+                            pagination = {
+                              type = "object"
+                              description = "Pagination information"
+                              properties = {
+                                offset = { type = "integer" }
+                                limit = { type = "integer" }
+                                total_available = { type = "integer" }
+                              }
+                            }
+                            optimization_info = {
+                              type = "object"
+                              description = "Information about data optimization"
+                              properties = {
+                                selected_requirements = { type = "integer" }
+                                total_available = { type = "integer" }
+                                has_more = { type = "boolean" }
+                              }
+                            }
+                          }
+                        }
+                        processing_status = {
+                          type = "string"
+                          enum = ["success"]
+                          description = "Processing status"
+                        }
+                      }
+                      required = ["s3_key", "data_retrieved", "processing_status"]
+                    }
+                  }
+                }
+              }
+              "400" = {
+                description = "Bad request - missing or invalid S3 key"
+                content = {
+                  "application/json" = {
+                    schema = {
+                      type = "object"
+                      properties = {
+                        s3_key = { type = "string" }
+                        data_retrieved = { 
+                          type = "boolean"
+                          enum = [false]
+                        }
+                        error = { type = "string" }
+                        processing_status = { 
+                          type = "string"
+                          enum = ["failed"]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+        "/store-suggestions" = {
+          post = {
+            summary = "Store agent suggestions for consolidated processing"
+            description = "Store agent suggestions in S3 for later consolidated Excel generation"
+            operationId = "storeSuggestions"
+            requestBody = {
+              required = true
+              content = {
+                "application/json" = {
+                  schema = {
+                    type = "object"
+                    required = ["s3_key", "agent_suggestions"]
+                    properties = {
+                      s3_key = {
+                        type = "string"
+                        description = "S3 key from analyzeSurvey (e.g., sessions/SESSION_ID/agent_input.json)"
+                      }
+                      agent_suggestions = {
+                        type = "array"
+                        description = "Agent suggestions from current chunk analysis"
+                        items = {
+                          type = "object"
+                          properties = {
+                            indicator_code = {
+                              type = "string"
+                              description = "Target indicator code (e.g., sensitivity - AGE)"
+                            }
+                            missing_requirement = {
+                              type = "string"
+                              description = "Specific missing requirement"
+                            }
+                            action = {
+                              type = "string"
+                              enum = ["REPLACE", "ADD"]
+                              description = "Action to take"
+                            }
+                            sdf_match = {
+                              type = "string"
+                              description = "SDF question DAX name if action is REPLACE"
+                            }
+                            confidence = {
+                              type = "string"
+                              enum = ["HIGH", "MEDIUM", "LOW"]
+                              description = "Confidence level"
+                            }
+                            reasoning = {
+                              type = "string"
+                              description = "Detailed explanation"
+                            }
+                            score = {
+                              type = "number"
+                              minimum = 0
+                              maximum = 1
+                              description = "Semantic similarity score"
+                            }
+                          }
+                          required = ["indicator_code", "missing_requirement", "action", "confidence", "reasoning"]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+            responses = {
+              "200" = {
+                description = "Successfully stored agent suggestions"
+                content = {
+                  "application/json" = {
+                    schema = {
+                      type = "object"
+                      properties = {
+                        session_id = {
+                          type = "string"
+                          description = "Session identifier"
+                        }
+                        suggestions_stored = {
+                          type = "integer"
+                          description = "Number of suggestions stored in this call"
+                        }
+                        agent_suggestions_s3_key = {
+                          type = "string"
+                          description = "S3 key containing consolidated suggestions"
+                        }
+                        processing_status = {
+                          type = "string"
+                          enum = ["suggestions_stored"]
+                          description = "Processing status"
+                        }
+                      }
+                      required = ["session_id", "suggestions_stored", "agent_suggestions_s3_key", "processing_status"]
+                    }
+                  }
+                }
+              }
+              "400" = {
+                description = "Bad request - missing or invalid parameters"
+                content = {
+                  "application/json" = {
+                    schema = {
+                      type = "object"
+                      properties = {
+                        error = { type = "string" }
+                        processing_status = { 
+                          type = "string"
+                          enum = ["failed"]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
         "/generate" = {
           post = {
-            summary = "Generate enhanced Excel file with compliance suggestions"
-            description = "Generate enhanced Excel file with agent semantic suggestions from SDF analysis"
+            summary = "Generate enhanced Excel file with consolidated suggestions"
+            description = "Generate enhanced Excel file with all consolidated agent suggestions"
             operationId = "generateSurvey"
             requestBody = {
               required = true
@@ -750,9 +800,13 @@ resource "aws_bedrockagent_agent_action_group" "acra_survey_analyzer" {
                         type = "string"
                         description = "Survey identifier"
                       }
+                      agent_suggestions_s3_key = {
+                        type = "string"
+                        description = "S3 key containing consolidated agent suggestions (from storeSuggestions calls)"
+                      }
                       agent_suggestions = {
                         type = "array"
-                        description = "Semantic suggestions from agent SDF CSV analysis"
+                        description = "Semantic suggestions from agent SDF CSV analysis (grouped by indicator)"
                         items = {
                           type = "object"
                           properties = {

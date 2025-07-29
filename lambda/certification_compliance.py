@@ -83,7 +83,7 @@ def fetch_all_certification_standards(kb_id: str) -> str:
             retrievalQuery={'text': 'certification standards requirements'},
             retrievalConfiguration={
                 'vectorSearchConfiguration': {
-                    'numberOfResults': 100,
+                    'numberOfResults': 20,
                     'filter': {
                         'andAll': [
                             {'equals': {'key': 'agent_type', 'value': 'dbi'}},
@@ -133,6 +133,72 @@ def fetch_all_certification_standards(kb_id: str) -> str:
     
 
 
+def extract_session_id_from_path(s3_path: str) -> str:
+    """Extract session ID from S3 path"""
+    import re
+    
+    # Pattern: sessions/SESSION_ID/...
+    match = re.search(r'sessions/([^/]+)/', s3_path)
+    if match:
+        return match.group(1)
+    
+    # Fallback: create new session ID
+    import uuid
+    from datetime import datetime
+    return f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{str(uuid.uuid4())[:8]}"
+
+def store_analysis_data_to_s3(bucket: str, survey_name: str, sdf_content: str, certification_standards: str, session_id: str = None) -> str:
+    """Store large analysis data to S3"""
+    import uuid
+    from datetime import datetime
+    
+    if not session_id:
+        session_id = f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{str(uuid.uuid4())[:8]}"
+        logger.info(f"Created new session ID: {session_id}")
+    else:
+        logger.info(f"Using provided session ID: {session_id}")
+    
+    s3_key = f"sessions/{session_id}/dbi_analysis_data.json"
+    
+    analysis_data = {
+        "survey_name": survey_name,
+        "sdf_survey_content": sdf_content,
+        "certification_standards": certification_standards,
+        "created_at": datetime.now().isoformat(),
+        "instruction_for_agent": '''
+Analyze the SDF survey content against ALL available certification standards.
+
+ANALYSIS TASK:
+1. Review the SDF survey questions and content
+2. Review ALL certification standards provided
+3. Determine which certifications the survey could support
+4. Provide compliance assessment for each relevant certification
+
+RESPONSE FORMAT:
+For each certification, provide:
+- Certification name
+- Compliance status (COMPLIANT/PARTIAL/NON_COMPLIANT)
+- Coverage score (1-10)
+- Specific requirements covered
+- Missing requirements (gaps)
+- Recommendations for improvement
+
+Focus on practical, actionable assessments that help achieve certification readiness.'''
+    }
+    
+    try:
+        s3.put_object(
+            Bucket=bucket,
+            Key=s3_key,
+            Body=json.dumps(analysis_data).encode('utf-8'),
+            ContentType='application/json'
+        )
+        logger.info(f"Stored analysis data to S3: {s3_key}")
+        return s3_key
+    except Exception as e:
+        logger.error(f"Failed to store analysis data to S3: {str(e)}")
+        raise
+
 def build_agent_response(event: dict, result: dict) -> dict:
     """Build response for Bedrock agent"""
     return {
@@ -156,21 +222,24 @@ def build_agent_response(event: dict, result: dict) -> dict:
 # LAMBDA HANDLER
 # =============================================================================
 def handler(event, context):
-    """Lambda handler for multi-certification analysis"""
+    """Lambda handler for certification analysis"""
     try:
-        logger.info("Starting multi-certification data fetch")
+        logger.info("Starting certification data fetch")
         
         request_body = event.get('requestBody', {})
         content = request_body.get('content', {})
         app_json = content.get('application/json', {})
         properties = app_json.get('properties', [])
         
-        # Get survey_name
+        # Get parameters
         survey_name = None
+        session_context = None
+        
         for prop in properties:
             if prop.get('name') == 'survey_name':
                 survey_name = prop.get('value', '').strip()
-                break
+            elif prop.get('name') == 'session_context':
+                session_context = prop.get('value', '').strip()
         
         if not survey_name:
             error_msg = "survey_name is required in the request"
@@ -211,35 +280,33 @@ def handler(event, context):
             logger.error(f"Error fetching certification standards: {str(e)}")
             all_certification_standards = ""
         
+        # Extract or create session ID
+        if session_context:
+            session_id = extract_session_id_from_path(session_context)
+            logger.info(f"Reusing session ID from context: {session_id}")
+        else:
+            session_id = None
+            logger.info("Creating new session ID")
+        
+        # Store large data in S3 to avoid response size limits
+        try:
+            analysis_data_s3_key = store_analysis_data_to_s3(bucket, survey_name, sdf_content, all_certification_standards, session_id)
+        except Exception as e:
+            logger.error(f"Failed to store analysis data to S3: {str(e)}")
+            return build_agent_response(event, {
+                'status': 'ERROR',
+                'error': f"Failed to store analysis data: {str(e)}"
+            })
+        
         result = {
             'status': 'DATA_READY',
             'survey_name': survey_name,
-            'analysis_data': {
-                'sdf_survey_content': sdf_content,
-                'certification_standards': all_certification_standards,
-                'instruction_for_agent': '''
-Analyze the SDF survey content against ALL available certification standards.
-
-ANALYSIS TASK:
-1. Review the SDF survey questions and content
-2. Review ALL certification standards provided
-3. Determine which certifications the survey could support
-4. Provide compliance assessment for each relevant certification
-
-FOR EACH RELEVANT CERTIFICATION, PROVIDE:
-1. Compliance Status: COMPLIANT / PARTIAL / NON_COMPLIANT
-2. Coverage Analysis: Which requirements are addressed
-3. Missing Requirements: Critical gaps
-4. Confidence Level: HIGH / MEDIUM / LOW
-
-FINAL RECOMMENDATIONS:
-- Which certifications this survey is best suited for
-- Priority improvements for multi-certification coverage
-- Survey strengths and weaknesses across standards
-
-Focus on practical, actionable insights for producers seeking certification.
-'''
-            }
+            'analysis_data_s3_key': analysis_data_s3_key,
+            'data_size_info': {
+                'sdf_lines': len(sdf_content.split('\n')),
+                'certification_snippets': len(all_certification_standards.split('\n\n---\n\n')) if all_certification_standards else 0
+            },
+            'instruction': 'Analysis data stored in S3 for processing. Agent should retrieve full dataset from S3 key provided.'
         }
         
         logger.info(f"Data preparation complete for survey: {survey_name}")

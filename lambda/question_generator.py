@@ -55,7 +55,7 @@ def find_sdf_file(bucket: str, survey_name: str) -> str:
     raise Exception(f"Could not find SDF CSV file for survey '{survey_name}'")
 
 def read_sdf_questions(bucket: str, survey_name: str) -> str:
-    """Read SDF CSV file and return raw content"""
+    """Read SDF CSV file"""
     try:
         sdf_key = find_sdf_file(bucket, survey_name)
         logger.info(f"Reading SDF CSV from s3://{bucket}/{sdf_key}")
@@ -72,7 +72,7 @@ def read_sdf_questions(bucket: str, survey_name: str) -> str:
         raise Exception(f"Could not read survey file for '{survey_name}': {str(e)}")
 
 def fetch_certification_requirements(kb_id: str, certification_gaps: List[str]) -> str:
-    """Retrieve specific certification requirements for identified gaps"""
+    """Retrieve certification requirements for identified gaps"""
     try:
         logger.info(f"Fetching certification requirements for gaps: {certification_gaps}")
         
@@ -124,7 +124,7 @@ def fetch_certification_requirements(kb_id: str, certification_gaps: List[str]) 
                 retrievalQuery={'text': 'certification organic standards'},
                 retrievalConfiguration={
                     'vectorSearchConfiguration': {
-                        'numberOfResults': 50
+                        'numberOfResults': 30
                     }
                 }
             )
@@ -142,6 +142,68 @@ def fetch_certification_requirements(kb_id: str, certification_gaps: List[str]) 
     except Exception as e:
         logger.error(f"Failed to fetch certification requirements: {str(e)}")
         return ""
+
+def extract_session_id_from_path(s3_path: str) -> str:
+    """Extract session ID from S3 path"""
+    import re
+    
+    match = re.search(r'sessions/([^/]+)/', s3_path)
+    if match:
+        return match.group(1)
+    
+    # Fallback: create new session ID
+    import uuid
+    from datetime import datetime
+    return f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{str(uuid.uuid4())[:8]}"
+
+def store_generation_data_to_s3(bucket: str, survey_name: str, sdf_content: str, certification_requirements: str, certification_gaps: List[str], session_id: str = None) -> str:
+    """Store large generation data to S3"""
+    import uuid
+    from datetime import datetime
+    
+    if not session_id:
+        session_id = f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{str(uuid.uuid4())[:8]}"
+        logger.info(f"Created new session ID: {session_id}")
+    else:
+        logger.info(f"Using provided session ID: {session_id}")
+    
+    s3_key = f"sessions/{session_id}/question_generation_data.json"
+    
+    generation_data = {
+        "survey_name": survey_name,
+        "certification_gaps": certification_gaps,
+        "current_sdf_structure": sdf_content,
+        "certification_requirements": certification_requirements,
+        "created_at": datetime.now().isoformat(),
+        "instruction_for_agent": '''Generate survey questions to address certification gaps.
+
+TASK:
+1. Review current SDF structure and certification requirements
+2. Generate 1-2 practical questions per gap
+3. Follow SDF naming conventions
+
+FOR EACH GAP:
+- Gap description: What requirement is missing
+- Question text: Clear, farmer-friendly language  
+- Question type: Single choice, Multiple choice, Number, Text, Date
+- DAX name: Following SDF patterns
+- Required: Yes/No
+
+Focus on audit-ready questions farmers can answer.'''
+    }
+    
+    try:
+        s3.put_object(
+            Bucket=bucket,
+            Key=s3_key,
+            Body=json.dumps(generation_data).encode('utf-8'),
+            ContentType='application/json'
+        )
+        logger.info(f"Stored generation data to S3: {s3_key}")
+        return s3_key
+    except Exception as e:
+        logger.error(f"Failed to store generation data to S3: {str(e)}")
+        raise
 
 def build_agent_response(event: dict, result: dict) -> dict:
     """Build response for Bedrock agent"""
@@ -175,6 +237,7 @@ def handler(event, context):
         # Get parameters
         survey_name = None
         certification_gaps = []
+        session_context = None
         
         for prop in properties:
             if prop.get('name') == 'survey_name':
@@ -183,6 +246,8 @@ def handler(event, context):
                 gaps_value = prop.get('value', '')
                 if gaps_value:
                     certification_gaps = [gap.strip() for gap in gaps_value.split(',') if gap.strip()]
+            elif prop.get('name') == 'session_context':
+                session_context = prop.get('value', '').strip()
         
         if not survey_name:
             return build_agent_response(event, {
@@ -208,7 +273,6 @@ def handler(event, context):
         logger.info(f"Generating questions for survey: {survey_name}")
         logger.info(f"Certification gaps: {certification_gaps}")
         
-        # Fetch current SDF structure
         try:
             sdf_content = read_sdf_questions(bucket, survey_name)
         except Exception as e:
@@ -218,7 +282,7 @@ def handler(event, context):
                 'error': f"Failed to read survey file: {str(e)}"
             })
         
-        # Fetch targeted certification requirements
+        # Fetch certification requirements
         try:
             certification_requirements = fetch_certification_requirements(kb_id, certification_gaps)
             if not certification_requirements:
@@ -227,59 +291,32 @@ def handler(event, context):
             logger.error(f"Error fetching certification requirements: {str(e)}")
             certification_requirements = ""
         
+        if session_context:
+            session_id = extract_session_id_from_path(session_context)
+            logger.info(f"Reusing session ID from context: {session_id}")
+        else:
+            session_id = None
+            logger.info("Creating new session ID")
+        
+        try:
+            generation_data_s3_key = store_generation_data_to_s3(bucket, survey_name, sdf_content, certification_requirements, certification_gaps, session_id)
+        except Exception as e:
+            logger.error(f"Failed to store generation data to S3: {str(e)}")
+            return build_agent_response(event, {
+                'status': 'ERROR',
+                'error': f"Failed to store generation data: {str(e)}"
+            })
+        
         result = {
             'status': 'DATA_READY',
             'survey_name': survey_name,
             'certification_gaps': certification_gaps,
-            'generation_data': {
-                'current_sdf_structure': sdf_content,
-                'certification_requirements': certification_requirements,
-                'instruction_for_agent': '''
-Generate specific SDF survey questions to address the identified certification gaps.
-
-QUESTION GENERATION TASK:
-1. Review the current SDF survey structure and format
-2. Review the certification requirements for the identified gaps
-3. Generate new survey questions that address each gap
-4. Follow SDF formatting conventions and field naming patterns
-
-FOR EACH CERTIFICATION GAP, PROVIDE:
-1. Gap Description: What requirement is missing
-2. Proposed Questions: 1-3 specific survey questions
-3. Question Details:
-   - Question Text: Clear, farmer-friendly language
-   - Question Type: Single choice, Multiple choice, Number, Text, Date
-   - Answer Options: If applicable (for choice questions)
-   - DAX Name: Following SDF naming conventions
-   - Required: Yes/No
-
-QUESTION DESIGN PRINCIPLES:
-- Use clear, simple language that farmers can understand
-- Follow existing SDF naming patterns for DAX names
-- Consider cultural and regional context
-- Ensure questions are audit-ready and verification-friendly
-- Align with existing survey flow and structure
-
-OUTPUT FORMAT:
-For each gap, provide:
-```
-GAP: [Description of missing requirement]
-CERTIFICATION: [Which certification(s) this addresses]
-
-QUESTION 1:
-- Text: [Question text]
-- Type: [Question type]
-- Options: [If applicable]
-- DAX Name: [Field name]
-- Required: [Yes/No]
-
-QUESTION 2: [If needed]
-...
-```
-
-Focus on practical, implementable questions that farmers can answer and auditors can verify.
-'''
-            }
+            'generation_data_s3_key': generation_data_s3_key,
+            'data_size_info': {
+                'sdf_lines': len(sdf_content.split('\n')),
+                'certification_snippets': len(certification_requirements.split('\n\n---\n\n')) if certification_requirements else 0
+            },
+            'instruction': 'Generation data stored in S3 for processing. Agent should retrieve full dataset from S3 key provided.'
         }
         
         logger.info(f"Question generation data prepared for survey: {survey_name}")

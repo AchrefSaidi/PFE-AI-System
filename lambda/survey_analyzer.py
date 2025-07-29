@@ -5,7 +5,7 @@ import logging
 import csv
 import uuid
 from io import StringIO, BytesIO
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Tuple, Set
 import re
 
@@ -197,7 +197,7 @@ def extract_generics_from_model(requirements: Dict) -> List[Dict]:
                 'display_name': get_indicator_display_name(code)
             })
     
-    logger.info(f"🔧 Extracted {len(generics)} generic indicators from model")
+    logger.info(f"Extracted {len(generics)} generic indicators from model")
     return generics
 
 def check_generic_alternatives(action_plan: List[Dict], generic_indicators: List[Dict]) -> List[Dict]:
@@ -291,7 +291,7 @@ def find_files(bucket: str, survey_name: str) -> List[Dict]:
                     'file_type': classify_file(obj['Key'].split('/')[-1])
                 })
     
-    logger.info(f"📁 Found {len(files)} survey files")
+    logger.info(f"Found {len(files)} survey files")
     return files
 
 def process_metadata(bucket: str, obj: Dict, survey_name: str) -> Optional[Dict]:
@@ -420,7 +420,7 @@ def parse_questions(text: str) -> List[Dict]:
                 if delimiter in part:
                     sub_requirements = [req.strip() for req in part.split(delimiter) if req.strip()]
                     if len(sub_requirements) > 1:
-                        logger.info(f"🔧 SPLIT: Found {len(sub_requirements)} requirements using delimiter '{repr(delimiter)}'")
+                        logger.info(f"SPLIT: Found {len(sub_requirements)} requirements using delimiter '{repr(delimiter)}'")
                         break
             
             if not sub_requirements or len(sub_requirements) == 1:
@@ -500,7 +500,7 @@ def find_sheet(workbook):
     """Find indicators sheet"""
     for name in ['INDICADORES', 'Indicadores', 'INDICATORS', 'Indicators']:
         if name in workbook.sheetnames:
-            logger.info(f"📊 Using Excel sheet: {name}")
+            logger.info(f"Using Excel sheet: {name}")
             return workbook[name]
     raise ValueError("INDICATORS sheet not found")
 
@@ -875,9 +875,7 @@ def integrate_suggestions(analysis: Dict, suggestions: List[Dict]) -> Dict:
         code = suggestion.get('indicator_code', '')
         if code and not is_generic_indicator(code):
             grouped.setdefault(code, []).append(suggestion)
-    
-    logger.info(f"🤖 Grouped suggestions for {len(grouped)} indicators")
-    
+        
     result = {}
     
     for code, compliance in analysis.items():
@@ -892,9 +890,9 @@ def integrate_suggestions(analysis: Dict, suggestions: List[Dict]) -> Dict:
         )
         
         if indicator_suggestions:
-            logger.info(f"🤖 {code}: {len(indicator_suggestions)} suggestions -> {len(result[code]['action_plan'])} actions")
+            logger.info(f"{code}: {len(indicator_suggestions)} suggestions -> {len(result[code]['action_plan'])} actions")
         elif compliance.get('missing_requirements'):
-            logger.info(f"⚠️ {code}: No agent suggestions for {len(compliance['missing_requirements'])} missing requirements")
+            logger.info(f"{code}: No agent suggestions for {len(compliance['missing_requirements'])} missing requirements")
     
     return result
 
@@ -970,7 +968,7 @@ def find_best_action(requirement: str, suggestions: List[Dict]) -> Optional[Dict
         # Case-insensitive exact match
         if requirement.lower().strip() == agent_missing_req.lower().strip():
             requirement_match = True
-            logger.info(f"🔍 CASE-INSENSITIVE MATCH: {requirement} ~= {agent_missing_req}")
+            logger.info(f"CASE-INSENSITIVE MATCH: {requirement} ~= {agent_missing_req}")
         
         if not requirement_match:
             req_parts = set(part.strip().lower() for part in requirement.replace('_', ' ').split() if len(part.strip()) > 4)  # Increased threshold
@@ -1162,27 +1160,27 @@ def build_notes(compliance: Dict, action_plan: List[Dict]) -> str:
     
     indicator_name = get_indicator_display_name(indicator_code)
     
-    # ✅ SEEMS COVERED CORRECTLY
+    # SEEMS COVERED CORRECTLY
     if seems_covered:
         notes_parts.extend([
             "✅SEEMS COVERED CORRECTLY",
-            f"All CV Model questions for this indicator were found in the SDF and already correctly mapped"
+            f" CV Model questions for this indicator were found in the SDF and already correctly mapped"
         ])
         for action in seems_covered:
             notes_parts.append(f"\t•\t{action['model_requirement']}")
         notes_parts.append("")
     
-    # 🔗 QUESTIONS FOUND, MAPPING NEEDED
+    # QUESTIONS FOUND, MAPPING NEEDED
     if needs_mapping:
         notes_parts.extend([
             "🔗QUESTIONS FOUND, MAPPING NEEDED",
-            f"All CV Model questions for this indicator were found in the SDF, but they still need to be mapped. The DBI Advisor should fill in the Variable column in the SDF by selecting [{indicator_name}] for the following questions"
+            f"CV Model questions for this indicator were found in the SDF, but they still need to be mapped. The DBI Advisor should fill in the Variable column in the SDF by selecting [{indicator_name}] for the following questions"
         ])
         for action in needs_mapping:
             notes_parts.append(f"\t•\t{action.get('current_sdf', action['model_requirement'])}")
         notes_parts.append("")
     
-    # 🤖 AGENT ANALYSIS
+    # AGENT ANALYSIS
     if agent_replacements or agent_additions:
         all_agent_analyzed = agent_replacements + agent_additions
         
@@ -1354,9 +1352,15 @@ def build_sdf_list(mappings: List[Dict], actions: List[Dict]) -> str:
 # EXCEL OPERATIONS
 # =============================================================================
 
-def create_excel(survey_name: str, indicators: List[Dict], bucket: str) -> Dict:
+def create_excel(survey_name: str, indicators: List[Dict], bucket: str, existing_session_id: Optional[str] = None) -> Dict:
     """Create Excel file"""
-    session_id = f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{str(uuid.uuid4())[:8]}"
+    # Use existing session ID if provided
+    if existing_session_id:
+        session_id = existing_session_id
+        logger.info(f"Using existing session folder: {session_id}")
+    else:
+        session_id = f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{str(uuid.uuid4())[:8]}"
+        logger.info(f"Creating new session folder: {session_id}")
     
     excel_key = find_excel(bucket, survey_name)
     excel_obj = s3.get_object(Bucket=bucket, Key=excel_key)
@@ -1365,10 +1369,14 @@ def create_excel(survey_name: str, indicators: List[Dict], bucket: str) -> Dict:
     sheet = find_sheet(workbook)
     update_sheet(sheet, indicators)
     
-    # Save to S3
+    # Save to S3 in same session folder
     output_key = f"sessions/{session_id}/output/{survey_name}_model_first_compliance.xlsx"
     save_workbook(workbook, bucket, output_key)
-    save_metadata(bucket, session_id, survey_name, output_key, excel_key, len(indicators))
+    
+    if not existing_session_id:
+        save_metadata(bucket, session_id, survey_name, output_key, excel_key, len(indicators))
+    else:
+        logger.info(f"Skipping metadata save - reusing existing session")
     
     return {
         "session_id": session_id,
@@ -1377,7 +1385,8 @@ def create_excel(survey_name: str, indicators: List[Dict], bucket: str) -> Dict:
         "processing_status": "completed",
         "indicators_count": len(indicators),
         "original_xlsx_key": excel_key,
-        "approach": "model_first_compliance"
+        "approach": "model_first_compliance",
+        "session_reused": bool(existing_session_id)
     }
 
 def update_sheet(sheet, indicators: List[Dict]):
@@ -1388,6 +1397,7 @@ def update_sheet(sheet, indicators: List[Dict]):
         if idx > sheet.max_row:
             break
         update_row(sheet, idx, indicator, columns)
+
 
 def map_columns(sheet) -> Dict:
     """Map Excel columns"""
@@ -1497,16 +1507,17 @@ def save_metadata(bucket: str, session_id: str, survey_name: str, output_key: st
         ContentType='application/json'
     )
 
+
 # =============================================================================
 # REQUEST HANDLERS
 # =============================================================================
 
 def handle_analyze(survey_name: str, requirements: Dict, sdf_questions: List[Dict], 
-                  existing: List[Dict], result_data: Dict) -> Dict:
+                  existing: List[Dict], result_data: Dict, bucket: str) -> Dict:
     """Handle analyze request"""
     analysis = analyze_compliance(requirements, sdf_questions)
     
-    # Prepare for agent
+    # Prepare data for agent
     missing_for_agent = []
     summary_for_agent = {}
     
@@ -1535,7 +1546,6 @@ def handle_analyze(survey_name: str, requirements: Dict, sdf_questions: List[Dic
             ]
         }
         
-        # Extract missing for agent
         for missing in compliance['missing_requirements']:
             missing_for_agent.append({
                 'indicator_code': code,
@@ -1544,33 +1554,418 @@ def handle_analyze(survey_name: str, requirements: Dict, sdf_questions: List[Dic
                 'status': missing['status']
             })
     
+    data_for_agent = {
+        'compliance_analysis': summary_for_agent,
+        'missing_requirements_needing_suggestions': missing_for_agent,
+        'sdf_questions_for_analysis': sdf_questions,
+        'compliance_summary': generate_summary(analysis)
+    }
+    
+    # Generate session ID and upload to S3
+    session_id = f"{survey_name}_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:8]}"
+    s3_key = upload_agent_data(bucket, session_id, data_for_agent)
+    
+    payload_size = len(json.dumps(data_for_agent).encode('utf-8'))
+    logger.info(f"Uploaded agent data to S3: {s3_key} ({payload_size} bytes)")
+    
     return {
         "survey_name": survey_name,
         "approach": "model_first_compliance",
-        "data_for_agent": {
-            'compliance_analysis': summary_for_agent,
-            'missing_requirements_needing_suggestions': missing_for_agent,
-            'sdf_questions_for_analysis': sdf_questions,
-            'compliance_summary': generate_summary(analysis)
-        },
+        "data_for_agent_s3_key": s3_key,
+        "session_id": session_id,
         "compliance_analysis": {
             "summary": generate_summary(analysis),
-            "detailed_compliance": analysis,
             "missing_requirements_count": len(missing_for_agent)
         },
         "processing_status": "ready_for_compliance_agent_analysis"
     }
 
+def upload_agent_data(bucket: str, session_id: str, data: Dict) -> str:
+    """Upload agent data to S3"""
+    key = f"sessions/{session_id}/agent_input.json"
+    
+    # Serialize data
+    content = json.dumps(data, indent=2)
+    content_bytes = content.encode('utf-8')
+    
+    # Use compression for large payloads (>50KB)
+    if len(content_bytes) > 50000:
+        import gzip
+        content_bytes = gzip.compress(content_bytes)
+        content_type = 'application/gzip'
+        logger.info(f"Compressing large payload: {len(content.encode())} -> {len(content_bytes)} bytes")
+    else:
+        content_type = 'application/json'
+    
+    # Upload to S3
+    s3.put_object(
+        Bucket=bucket,
+        Key=key,
+        Body=content_bytes,
+        ContentType=content_type,
+        Metadata={
+            'ttl': str(int((datetime.now() + timedelta(days=7)).timestamp())),
+            'survey_name': data.get('survey_name', 'unknown'),
+            'purpose': 'agent_analysis_data',
+            'original_size': str(len(content.encode())),
+            'compressed': 'true' if content_type == 'application/gzip' else 'false'
+        }
+    )
+    
+    logger.info(f"✅ Uploaded agent data to S3: {key} ({len(content_bytes)} bytes, {content_type})")
+    return key
+
+def fetch_agent_data(bucket: str, s3_key: str) -> Dict:
+    """Fetch agent data from S3 with decompression support"""
+    try:
+        # Get object from S3
+        response = s3.get_object(Bucket=bucket, Key=s3_key)
+        content_type = response.get('ContentType', '')
+        content_bytes = response['Body'].read()
+        
+        if content_type == 'application/gzip':
+            import gzip
+            content_bytes = gzip.decompress(content_bytes)
+            logger.info(f"Decompressed S3 data: {s3_key}")
+        
+        # Parse JSON
+        content = content_bytes.decode('utf-8')
+        data = json.loads(content)
+        
+        logger.info(f"✅ Fetched agent data from S3: {s3_key} ({len(content_bytes)} bytes)")
+        return data
+        
+    except Exception as e:
+        logger.error(f"❌ Failed to fetch agent data from S3: {s3_key} - {str(e)}")
+        raise ValueError(f"Could not fetch agent data from S3: {str(e)}")
+
+def handle_fetch_data(event: Dict) -> Dict:
+    """Handle fetch agent data request - returns optimized chunk of S3 data for agent analysis"""
+    try:
+        s3_key = get_s3_key_from_event(event)
+        if not s3_key:
+            raise ValueError("Missing s3_key parameter")
+        
+        offset, limit = get_pagination_params_from_event(event)
+        
+        bucket = os.environ.get('S3_BUCKET')
+        agent_data = fetch_agent_data(bucket, s3_key)
+        chunked_data = create_agent_optimized_chunk(agent_data, offset=offset, limit=limit)
+        
+        response = {
+            "s3_key": s3_key,
+            "data_retrieved": True,
+            "data": chunked_data,
+            "processing_status": "success",
+            "offset": offset,
+            "limit": limit
+        }
+        
+        response_json = json.dumps(response)
+        response_size = len(response_json.encode('utf-8'))
+        
+        if response_size > 70000:  # 70KB safety margin
+            logger.warning(f"Response approaching size limit: {response_size} bytes, reducing chunk size")
+            reduced_limit = max(1, limit // 2)
+            chunked_data = create_agent_optimized_chunk(agent_data, offset=offset, limit=reduced_limit)
+            
+            response = {
+                "s3_key": s3_key,
+                "data_retrieved": True,
+                "data": chunked_data,
+                "processing_status": "success",
+                "offset": offset,
+                "limit": reduced_limit,
+                "size_reduced": True,
+                "original_limit": limit
+            }
+            response_json = json.dumps(response)
+            response_size = len(response_json.encode('utf-8'))
+            
+            if response_size > 70000:
+                # fallback - return minimal data
+                logger.error(f"Still too large after reduction: {response_size} bytes, using emergency fallback")
+                response["data"] = {
+                    "error": "Data chunk too large. Please use smaller limit parameter.",
+                    "suggested_limit": max(1, reduced_limit // 2),
+                    "current_size_bytes": response_size
+                }
+        
+        logger.info(f"✅ Fetch-data response size: {len(json.dumps(response).encode('utf-8'))} bytes")
+        return response
+        
+    except Exception as e:
+        logger.error(f"❌ Failed to fetch agent data: {str(e)}")
+        return {
+            "s3_key": event.get("s3_key", "unknown"),
+            "data_retrieved": False,
+            "error": str(e),
+            "processing_status": "failed"
+        }
+
+def compute_semantic_relevance(requirements: List[Dict], sdf_fields: List[Dict], language: str, top_n: int = 80) -> List[Dict]:
+    """
+    Find most relevant SDF fields for requirements using text similarity
+    """
+    import re
+    from collections import Counter
+    
+    def tokenize_text(text: str, language: str) -> set:
+        """Tokenize text with language-specific processing"""
+        if not text:
+            return set()
+        
+        text = text.lower()
+        tokens = re.findall(r'\b[a-zA-Z]{3,}\b', text)  # Extract words 3+ chars
+        stemmed_tokens = set()
+        for token in tokens:
+            if token.endswith('s') and len(token) > 4:
+                stemmed_tokens.add(token[:-1])
+            if token.endswith('ing') and len(token) > 6:
+                stemmed_tokens.add(token[:-3])
+            if token.endswith('ed') and len(token) > 5:
+                stemmed_tokens.add(token[:-2])
+            stemmed_tokens.add(token)
+        
+        expanded_tokens = set(stemmed_tokens)
+        for token in stemmed_tokens:
+            if any(x in token for x in ['coffee', 'cafe', 'cafĂŠ']):
+                expanded_tokens.update(['coffee', 'cafe', 'cafĂŠ', 'arabica', 'robusta'])
+            elif any(x in token for x in ['area', 'superficie', 'surface']):
+                expanded_tokens.update(['area', 'superficie', 'surface', 'total', 'farmer', 'producer'])
+            elif any(x in token for x in ['altitude', 'altitud', 'elevation']):
+                expanded_tokens.update(['altitude', 'altitud', 'elevation', 'height', 'meter'])
+            elif any(x in token for x in ['shade', 'sombra', 'ombre']):
+                expanded_tokens.update(['shade', 'sombra', 'ombre', 'shading', 'percent', 'percentage'])
+            elif any(x in token for x in ['tree', 'plant', 'arbol', 'planta', 'arbre']):
+                expanded_tokens.update(['tree', 'trees', 'plant', 'plants', 'arbol', 'arboles', 'planta', 'plantas', 'arbre'])
+            elif any(x in token for x in ['pest', 'disease', 'plaga', 'enfermedad', 'maladie']):
+                expanded_tokens.update(['pest', 'pests', 'disease', 'diseases', 'plaga', 'plagas', 'enfermedad', 'enfermedades', 'maladie'])
+            elif any(x in token for x in ['fertilizer', 'fertilizante', 'engrais']):
+                expanded_tokens.update(['fertilizer', 'fertilizers', 'fertilizante', 'fertilizantes', 'engrais', 'organic', 'chemical'])
+        
+        return expanded_tokens
+    
+    def jaccard_similarity(set1: set, set2: set) -> float:
+        """Compute Jaccard similarity between two token sets"""
+        if not set1 or not set2:
+            return 0.0
+        intersection = len(set1.intersection(set2))
+        union = len(set1.union(set2))
+        return intersection / union if union > 0 else 0.0
+    
+    requirement_tokens = set()
+    for req in requirements:
+        req_text = req.get("missing_requirement", "")
+        req_tokens = tokenize_text(req_text, language)
+        requirement_tokens.update(req_tokens)
+    
+    # Compute relevance scores for all SDF fields
+    sdf_relevance = []
+    for sdf_field in sdf_fields:
+        sdf_text = f"{sdf_field.get('text', '')} {sdf_field.get('dax_name', '')}"
+        sdf_tokens = tokenize_text(sdf_text, language)
+        
+        similarity_score = jaccard_similarity(requirement_tokens, sdf_tokens)
+        
+        if similarity_score > 0:
+            sdf_field_copy = sdf_field.copy()
+            sdf_field_copy['relevance_score'] = similarity_score
+            sdf_relevance.append(sdf_field_copy)
+    
+    # Sort by relevance and return top-N
+    sdf_relevance.sort(key=lambda x: x.get('relevance_score', 0), reverse=True)
+    
+    min_fields = min(30, len(sdf_fields))
+    if len(sdf_relevance) < min_fields:
+        remaining_fields = [f for f in sdf_fields if f not in sdf_relevance]
+        
+        # Prioritize fields with coffee/producer/parcel terms for domain relevance
+        domain_priority = []
+        other_fields = []
+        
+        for field in remaining_fields:
+            field_text = f"{field.get('text', '')} {field.get('dax_name', '')}".lower()
+            if any(term in field_text for term in ['coffee', 'cafe', 'producer', 'parcel', 'arabica', 'variety']):
+                domain_priority.append(field)
+            else:
+                other_fields.append(field)
+        
+        additional_needed = min_fields - len(sdf_relevance)
+        additional_fields = (domain_priority + other_fields)[:additional_needed]
+        sdf_relevance.extend(additional_fields)
+    
+    final_selection = sdf_relevance[:top_n]
+    
+    logger.info(f"Semantic relevance: {len(final_selection)}/{len(sdf_fields)} SDF fields selected")
+    if final_selection:
+        relevant_fields = [f for f in final_selection if f.get('relevance_score')]
+        if relevant_fields:
+            avg_score = sum(f.get('relevance_score', 0) for f in relevant_fields) / len(relevant_fields)
+            logger.info(f"Average relevance score: {avg_score:.3f}")
+        else:
+            logger.info(f"No relevance scores available for selected fields")
+    
+    return final_selection
+
+def create_agent_optimized_chunk(agent_data: Dict, offset: int = 0, limit: int = 2) -> Dict:
+    """Create an optimized data chunk for agent processing with pagination support"""
+    try:
+        optimized = {
+            "compliance_analysis": {},
+            "missing_requirements_needing_suggestions": [],
+            "sdf_questions_for_analysis": [],
+            "compliance_summary": agent_data.get("compliance_summary", {}),
+            "pagination": {
+                "offset": offset,
+                "limit": limit,
+                "total_available": 0
+            }
+        }
+        
+        missing_reqs = agent_data.get("missing_requirements_needing_suggestions", [])
+        optimized["pagination"]["total_available"] = len(missing_reqs)
+        prioritized_missing = []
+        
+        for req in missing_reqs:
+            priority_score = 0
+            
+            if req.get("compliance_status") == "non_compliant":
+                priority_score += 3
+            elif req.get("compliance_status") == "partially_compliant":
+                priority_score += 2
+            
+            # Higher priority for requirements with meaningful names
+            req_name = req.get("missing_requirement", "")
+            if len(req_name) > 10 and not any(skip in req_name.lower() for skip in ["test", "sample", "example"]):
+                priority_score += 1
+            
+            req["priority_score"] = priority_score
+            prioritized_missing.append(req)
+        
+        # Sort by priority and apply pagination
+        prioritized_missing.sort(key=lambda x: x.get("priority_score", 0), reverse=True)
+        paginated_missing = prioritized_missing[offset:offset + limit]
+        optimized["missing_requirements_needing_suggestions"] = paginated_missing
+        original_compliance = agent_data.get("compliance_analysis", {})
+        selected_indicators = set()
+        
+        for req in optimized["missing_requirements_needing_suggestions"]:
+            indicator_code = req.get("indicator_code", "")
+            if indicator_code:
+                selected_indicators.add(indicator_code)
+        
+        for indicator_code in selected_indicators:
+            if indicator_code in original_compliance:
+                optimized["compliance_analysis"][indicator_code] = original_compliance[indicator_code]
+        
+        original_sdf = agent_data.get("sdf_questions_for_analysis", [])
+        
+        language = agent_data.get("detected_language", "en")
+        if language:
+            language = language.lower()
+        else:
+            language = "en"
+        
+        try:
+            relevant_sdf = compute_semantic_relevance(
+                requirements=optimized["missing_requirements_needing_suggestions"],
+                sdf_fields=original_sdf,
+                language=language,
+                top_n=80
+            )
+            logger.info(f"NLP semantic filtering applied for language: {language}")
+        except Exception as e:
+            logger.warning(f"NLP filtering failed: {e}, falling back to top 80 SDF fields")
+            # Fallback: use first 80 fields if NLP fails
+            relevant_sdf = original_sdf[:80]
+        
+        optimized["sdf_questions_for_analysis"] = relevant_sdf
+        
+        optimized["optimization_info"] = {
+            "selected_requirements": len(optimized["missing_requirements_needing_suggestions"]),
+            "total_available": len(missing_reqs),
+            "selected_sdf": len(optimized["sdf_questions_for_analysis"]),
+            "has_more": (offset + limit) < len(missing_reqs),
+            "nlp_semantic_filtering": True,
+            "sdf_source": "api_nlp_filtered",
+            "language": language
+        }
+        
+        # Monitor size with NLP-optimized semantic filtering
+        final_size = len(json.dumps(optimized).encode('utf-8'))
+        total_sdf_available = len(original_sdf)
+        sdf_reduction = len(optimized['sdf_questions_for_analysis'])
+        reduction_percent = (1 - sdf_reduction/total_sdf_available) * 100 if total_sdf_available > 0 else 0
+        optimized["optimization_info"]["sdf_reduction_percent"] = round(reduction_percent, 1)
+        optimized["optimization_info"]["token_optimization"] = "nlp_semantic_filtering"
+        
+        return optimized
+        
+    except Exception as e:
+        logger.error(f"❌ Failed to optimize agent data chunk: {str(e)}")
+        return {
+            "error": "Optimization failed",
+            "missing_requirements_needing_suggestions": [],
+            "sdf_questions_for_analysis": [],
+            "compliance_summary": {},
+            "pagination": {"offset": 0, "limit": 0, "total_available": 0}
+        }
+
+def handle_store_suggestions(event: Dict) -> Dict:
+    """Handle store suggestions"""
+    try:
+        suggestions = get_agent_suggestions(event)
+        s3_key = get_s3_key_from_event(event)
+        
+        if not s3_key:
+            raise ValueError("Missing s3_key parameter for session identification")
+        
+        # Extract session ID from s3_key (sessions/SESSION_ID/agent_input.json)
+        session_id = s3_key.split('/')[1] if '/' in s3_key else None
+        if not session_id:
+            raise ValueError("Could not extract session_id from s3_key")
+        
+        bucket = os.environ.get('S3_BUCKET')
+        suggestions_key = store_agent_suggestions(bucket, session_id, suggestions)
+        
+        return {
+            "session_id": session_id,
+            "suggestions_stored": len(suggestions),
+            "agent_suggestions_s3_key": suggestions_key,
+            "processing_status": "suggestions_stored"
+        }
+        
+    except Exception as e:
+        logger.error(f"❌ Failed to store suggestions: {str(e)}")
+        return {
+            "error": str(e),
+            "processing_status": "failed"
+        }
+
 def handle_generate(event: Dict, survey_name: str, requirements: Dict, 
                    sdf_questions: List[Dict], existing: List[Dict], 
                    bucket: str, result_data: Dict) -> Dict:
     """Handle generate request"""
-    suggestions = get_agent_suggestions(event)
+    
+    # Try to load consolidated suggestions from S3 first
+    suggestions_s3_key = get_consolidated_suggestions_from_event(event) 
+    session_id = None
+    
+    if suggestions_s3_key:
+        logger.info(f"Loading suggestions from S3: {suggestions_s3_key}")
+        suggestions = load_consolidated_suggestions(bucket, suggestions_s3_key)
+        session_id = suggestions_s3_key.split('/')[1] if '/' in suggestions_s3_key else None
+        logger.info(f"Reusing existing session: {session_id}")
+    else:
+        suggestions = get_agent_suggestions(event)
+    
+    logger.info(f"Processing {len(suggestions)} total agent suggestions")
     
     analysis = analyze_compliance(requirements, sdf_questions)
     with_suggestions = integrate_suggestions(analysis, suggestions)
     indicators = build_indicators(with_suggestions, existing, result_data, sdf_questions, requirements)
-    excel_info = create_excel(survey_name, indicators, bucket)
+    excel_info = create_excel(survey_name, indicators, bucket, session_id)
     
     return {
         "survey_name": survey_name,
@@ -1579,11 +1974,102 @@ def handle_generate(event: Dict, survey_name: str, requirements: Dict,
             "total_indicators": len(indicators),
             "compliance_summary": generate_summary(with_suggestions),
             "agent_suggestions_processed": len(suggestions),
-            "description": "Model-first compliance analysis with action recommendations"
+            "description": "Model-first compliance analysis with consolidated suggestions"
         },
         "session_info": excel_info,
         "processing_status": "completed"
     }
+
+def get_s3_key_from_event(event: Dict) -> Optional[str]:
+    """Extract S3 key from event for data fetching"""
+    try:
+        props = event.get("requestBody", {}).get("content", {}).get("application/json", {}).get("properties", [])
+        for prop in props:
+            # Handle both parameter names: for /generate and /fetch-data endpoints
+            if prop.get("name") in ["data_for_agent_s3_key", "s3_key"]:
+                return prop.get("value")
+        return None
+    except Exception as e:
+        logger.error(f"Error extracting S3 key from event: {e}")
+        return None
+
+def get_pagination_params_from_event(event: Dict) -> Tuple[int, int]:
+    """Extract pagination parameters from event"""
+    try:
+        props = event.get("requestBody", {}).get("content", {}).get("application/json", {}).get("properties", [])
+        offset = 0
+        limit = 8
+        
+        for prop in props:
+            if prop.get("name") == "offset":
+                offset = int(prop.get("value", 0))
+            elif prop.get("name") == "limit":
+                limit = int(prop.get("value", 8))
+        
+        offset = max(0, offset)
+        limit = max(1, min(limit, 15))
+        
+        return offset, limit
+    except Exception as e:
+        logger.error(f"Error extracting pagination params: {e}")
+        return 0, 8
+
+def store_agent_suggestions(bucket: str, session_id: str, suggestions: List[Dict]) -> str:
+    """Store agent suggestions to S3"""
+    key = f"sessions/{session_id}/agent_suggestions.json"
+    
+    # Try to load existing suggestions and append
+    existing_suggestions = []
+    try:
+        existing_obj = s3.get_object(Bucket=bucket, Key=key)
+        existing_content = existing_obj['Body'].read().decode('utf-8')
+        existing_suggestions = json.loads(existing_content)
+        logger.info(f"Found {len(existing_suggestions)} existing suggestions in S3")
+    except:
+        logger.info(f"No existing suggestions found, creating new file")
+    
+    # Append new suggestions
+    all_suggestions = existing_suggestions + suggestions
+    
+    content = json.dumps(all_suggestions, indent=2)
+    s3.put_object(
+        Bucket=bucket,
+        Key=key,
+        Body=content.encode('utf-8'),
+        ContentType='application/json',
+        Metadata={
+            'total_suggestions': str(len(all_suggestions)),
+            'last_updated': datetime.now().isoformat(),
+            'purpose': 'consolidated_agent_suggestions'
+        }
+    )
+    
+    logger.info(f"✅ Stored {len(all_suggestions)} total suggestions to S3: {key}")
+    return key
+
+def get_consolidated_suggestions_from_event(event: Dict) -> Optional[str]:
+    """Extract consolidated suggestions S3 key from event"""
+    try:
+        props = event.get("requestBody", {}).get("content", {}).get("application/json", {}).get("properties", [])
+        for prop in props:
+            if prop.get("name") == "agent_suggestions_s3_key":
+                return prop.get("value")
+        return None
+    except Exception as e:
+        logger.error(f"Error extracting suggestions S3 key: {e}")
+        return None
+
+def load_consolidated_suggestions(bucket: str, s3_key: str) -> List[Dict]:
+    """Load consolidated suggestions from S3"""
+    try:
+        response = s3.get_object(Bucket=bucket, Key=s3_key)
+        content = response['Body'].read().decode('utf-8')
+        suggestions = json.loads(content)
+        logger.info(f"✅ Loaded {len(suggestions)} consolidated suggestions from S3: {s3_key}")
+        return suggestions
+    except Exception as e:
+        logger.error(f"❌ Failed to load suggestions from S3: {s3_key} - {str(e)}")
+        return []
 
 def build_response(event: Dict, result: Dict) -> Dict:
     """Build Lambda response"""
@@ -1610,15 +2096,28 @@ def build_response(event: Dict, result: Dict) -> Dict:
 
 def handler(event, context):
     """Main Lambda handler"""
-    logger.info("🚀 SURVEY ANALYSIS")
+    logger.info("SURVEY ANALYSIS")
     
-    survey_name = get_survey_name(event)
     bucket = os.environ.get('S3_BUCKET')
     api_path = event.get("apiPath", "/analyze")
     
-    logger.info(f"📋 Survey: {survey_name}, API: {api_path}")
+    if api_path in ["/fetch-data", "/store-suggestions"]:
+        logger.info(f"API: {api_path} (S3 operations)")
+    else:
+        survey_name = get_survey_name(event)
+        logger.info(f"Survey: {survey_name}, API: {api_path}")
     
     try:
+        if api_path == "/fetch-data":
+            result = handle_fetch_data(event)
+            logger.info(f"✅ Processing completed successfully")
+            return build_response(event, result)
+        elif api_path == "/store-suggestions":
+            result = handle_store_suggestions(event)
+            logger.info(f"✅ Processing completed successfully")
+            return build_response(event, result)
+        
+        survey_name = get_survey_name(event)
         files = find_files(bucket, survey_name)
         if not files:
             raise ValueError(f"No files found for survey: {survey_name}")
@@ -1629,11 +2128,11 @@ def handler(event, context):
         existing = extract_indicators(bucket, survey_name)
         requirements, result_data = extract_requirements(files, bucket)
         
-        logger.info(f"📊 Data extracted: {len(requirements)} model requirements, "
+        logger.info(f"Data extracted: {len(requirements)} model requirements, "
                    f"{len(sdf_questions)} SDF questions, {len(existing)} indicators")
         
         if api_path == "/analyze":
-            result = handle_analyze(survey_name, requirements, sdf_questions, existing, result_data)
+            result = handle_analyze(survey_name, requirements, sdf_questions, existing, result_data, bucket)
         elif api_path == "/generate":
             result = handle_generate(event, survey_name, requirements, sdf_questions, existing, bucket, result_data)
         else:
@@ -1643,11 +2142,18 @@ def handler(event, context):
         
     except Exception as e:
         logger.error(f"❌ Analysis failed: {str(e)}")
-        result = {
-            "survey_name": survey_name,
-            "error": str(e),
-            "processing_status": "failed",
-            "approach": "model_first_compliance"
-        }
+        if api_path in ["/fetch-data", "/store-suggestions"]:
+            result = {
+                "error": str(e),
+                "processing_status": "failed"
+            }
+        else:
+            survey_name = get_survey_name(event)
+            result = {
+                "survey_name": survey_name,
+                "error": str(e),
+                "processing_status": "failed",
+                "approach": "model_first_compliance"
+            }
     
     return build_response(event, result)
