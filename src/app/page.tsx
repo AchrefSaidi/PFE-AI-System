@@ -95,7 +95,7 @@ export default function Home() {
         )}
 
         <a
-          href="https://www.notion.so/think-it/One-pager-14d1dc6e8f4380ba8ec5e38b85970939?pvs=4"
+          href="https://rootcapital.org/"
           className="inline-flex items-center justify-center rounded-lg bg-gradient-to-r from-[#7CFF67] via-[#B19EEF] to-[#5227FF] py-3 px-6 text-lg font-semibold shadow-md transition-all hover:scale-105"
           target="_blank"
           rel="noopener noreferrer"
