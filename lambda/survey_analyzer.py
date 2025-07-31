@@ -1359,7 +1359,7 @@ def create_excel(survey_name: str, indicators: List[Dict], bucket: str, existing
         session_id = existing_session_id
         logger.info(f"Using existing session folder: {session_id}")
     else:
-        session_id = f"{datetime.now().strftime('%Y%m%d_%H%M')}_{survey_name}"
+        session_id = survey_name
         logger.info(f"Creating new session folder: {session_id}")
     
     excel_key = find_excel(bucket, survey_name)
@@ -1562,7 +1562,7 @@ def handle_analyze(survey_name: str, requirements: Dict, sdf_questions: List[Dic
     }
     
     # Generate session ID and upload to S3
-    session_id = f"{datetime.now().strftime('%Y%m%d_%H%M')}_{survey_name}"
+    session_id = survey_name
     s3_key = upload_agent_data(bucket, session_id, data_for_agent)
     
     payload_size = len(json.dumps(data_for_agent).encode('utf-8'))

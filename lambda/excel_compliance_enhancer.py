@@ -6,6 +6,7 @@ import uuid
 from io import BytesIO
 from datetime import datetime
 from typing import List
+from botocore.exceptions import ClientError  # <-- Add this line
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
@@ -349,9 +350,26 @@ def enhance_excel_with_compliance_notes(
         s3_key = '/'.join(excel_s3_key.split('/')[3:])  # Extract key from URI
     else:
         s3_key = excel_s3_key
-        
-    language = detect_language_from_survey(survey_name)
-    excel_obj = s3.get_object(Bucket=bucket, Key=s3_key)
+    
+    # Try to find the actual Excel file - handle filename variations
+    try:
+        language = detect_language_from_survey(survey_name)
+        excel_obj = s3.get_object(Bucket=bucket, Key=s3_key)
+    except ClientError as e:
+        if e.response['Error']['Code'] == 'NoSuchKey':
+            # Try with _model_first_compliance suffix
+            if not s3_key.endswith('_model_first_compliance.xlsx'):
+                s3_key_with_suffix = s3_key.replace('.xlsx', '_model_first_compliance.xlsx')
+                logger.info(f"🔄 Trying alternative filename: {s3_key_with_suffix}")
+                try:
+                    excel_obj = s3.get_object(Bucket=bucket, Key=s3_key_with_suffix)
+                    s3_key = s3_key_with_suffix  # Update the key for later use
+                except ClientError:
+                    raise Exception(f"Excel file not found at {s3_key} or {s3_key_with_suffix}")
+            else:
+                raise Exception(f"Excel file not found at {s3_key}")
+        else:
+            raise
     workbook = load_workbook(BytesIO(excel_obj['Body'].read()))
     create_compliance_sheet(workbook, compliance_analysis, language)
     output_key = s3_key
@@ -363,7 +381,7 @@ def enhance_excel_with_compliance_notes(
     if session_match:
         session_id = session_match.group(1)
     else:
-        session_id = f"{datetime.now().strftime('%Y%m%d_%H%M')}_{survey_name}"
+        session_id = survey_name
     
     # Save metadata
     save_enhancement_metadata(bucket, session_id, survey_name, s3_key, output_key, certifications, language)

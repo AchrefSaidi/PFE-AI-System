@@ -145,7 +145,7 @@ def extract_session_id_from_path(s3_path: str) -> str:
     # Fallback: create new session ID
     import uuid
     from datetime import datetime
-    return f"{datetime.now().strftime('%Y%m%d_%H%M')}_session"
+    return "session"
 
 def store_analysis_data_to_s3(bucket: str, survey_name: str, sdf_content: str, certification_standards: str, session_id: str = None) -> str:
     """Store large analysis data to S3"""
@@ -153,7 +153,7 @@ def store_analysis_data_to_s3(bucket: str, survey_name: str, sdf_content: str, c
     from datetime import datetime
     
     if not session_id:
-        session_id = f"{datetime.now().strftime('%Y%m%d_%H%M')}_{survey_name}"
+        session_id = survey_name
         logger.info(f"Created new session ID: {session_id}")
     else:
         logger.info(f"Using provided session ID: {session_id}")

@@ -1,4 +1,4 @@
-name: Push Image to ECR
+name: Deploy DBI Agents App
 on:
   push:
     branches:
@@ -70,12 +70,18 @@ jobs:
         with:
           terraform_version: latest
 
+      - name: Set Image URI
+        id: image-uri
+        run: |
+          IMAGE_URI="${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:${{ env.STAGE }}-DBI-AGENTS-${{ steps.dirhash.outputs.hash }}"
+          echo "IMAGE_URI=$IMAGE_URI" >> $GITHUB_OUTPUT
+
       - name: Terraform Plan for Stack
         working-directory: infrastructure/stack
         run: |
           terraform init -upgrade
           terraform workspace select -or-create ${{ env.STAGE }}
-          terraform plan -out=tfplan
+          terraform plan -out=tfplan -var="container_image_uri=${{ steps.image-uri.outputs.IMAGE_URI }}"
 
       - name: Terraform Apply for Stack
         working-directory: infrastructure/stack
